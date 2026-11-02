@@ -26,10 +26,10 @@ def exists(ctx: rule.Context, path: str) -> bool:
 
     :returns: Boolean indicating if collection exists
     """
-    path = misc.escape(path)
+    escaped_path = misc.escape(path)
     return len(list(genquery.Query(
                     ctx, "COLL_ID",
-                    f"COLL_NAME = '{path}'",
+                    f"COLL_NAME = '{escaped_path}'",
                     output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2))) > 0
 
 
@@ -91,8 +91,11 @@ def data_count(ctx: rule.Context, path: str, recursive: bool = True) -> int:
 
     :returns: Number of data objects
     """
-    # Generators can't be fed to len(), so here we are...
-    return sum(1 for _ in data_objects(ctx, path, recursive=recursive))
+    path = misc.escape(path)
+    return list(genquery.Query(ctx, "count(distinct DATA_NAME)",
+                               f"COLL_NAME = '{path}' OR COLL_NAME like '{path}/%'" if recursive else
+                               f"COLL_NAME = '{path}'",
+                               output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2))[0][0]
 
 
 def collection_count(ctx: rule.Context, path: str, recursive: bool = True) -> int:
