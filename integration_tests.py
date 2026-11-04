@@ -1056,7 +1056,6 @@ def rule_run_integration_tests(ctx, tests):
         cov = measure_coverage.start_coverage()
 
     return_value = ""
-    log.write(ctx, "Running")
 
     if config.environment != "development":
         log.write(ctx, "Error: integration tests can only run on development environment.")
@@ -1135,7 +1134,6 @@ def _call_dir_list(ctx, dirname, resc_name):
     if config.enable_nfs_resource:
         dirname = dirname.replace("/var/lib/irods/", "/nfs/")
     ret = msi.dir_list(ctx, dirname, resc_name, "")
-    print(ret['arguments'][2])
     result_len = len(json.loads(ret['arguments'][2]))
     dir_len = len([entry for entry in os.listdir(dirname) if os.path.isdir(dirname + '/' + entry)])
     return result_len == dir_len
@@ -1323,11 +1321,11 @@ def _test_copy_acls_from_parent(ctx: rule.Context) -> List[str]:
     unexpected_results = []
 
     if (test_read_user, "read_object") not in acls_with_names_result:
-        print("Read privileges not copied")
+        unexpected_results.append("Read privileges not copied")
     if (test_write_user, "modify_object") not in acls_with_names_result:
-        print("Write privileges not copied")
+        unexpected_results.append("Write privileges not copied")
     if (test_own_user, "own") not in acls_with_names_result:
-        print("Ownership privileges not copied")
+        unexpected_results.append("Ownership privileges not copied")
 
     collection.remove(ctx, sub_path)
     collection.remove(ctx, main_path)
@@ -1479,6 +1477,40 @@ def _test_has_dataobjects_modified_after(ctx: rule.Context) -> List[str]:
         result.append("Fail for collection with nested data objects (fallback/after)")
 
     collection.remove(ctx, testcollection)
+
+    return result
+
+
+def _test_collection_data_count(ctx: rule.Context) -> bool:
+    basepath = f"/{user.zone(ctx)}/home/rods"
+    coll = f"{basepath}/test_data_count"
+    folder_names = ["data1", "data2", "data3"]
+
+    # Set up test data
+    data_count = 0
+    if not collection.exists(ctx, coll):
+        collection.create(ctx, coll)
+    data_object.write(ctx, f"{coll}/test.txt", b"test")
+    data_count += 1
+
+    for name in folder_names:
+        subcoll = os.path.join(coll, name)
+        if not collection.exists(ctx, subcoll):
+            collection.create(ctx, subcoll)
+        data_object.write(ctx, f"{subcoll}/test.txt", b"test")
+        data_count += 1
+
+    result = collection.data_count(ctx, coll) == data_count
+
+    # Remove test data
+    cmd = ["irm", "-r", coll]
+    environment = dict(os.environ)
+
+    process = Popen(cmd, stdout=PIPE, stderr=PIPE, env=environment)
+    stdout, stderr = process.communicate()
+
+    if process.returncode != 0:
+        raise RuntimeError(f"failure during cleanup test data collections.data_count {stderr.decode()}")
 
     return result
 
