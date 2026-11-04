@@ -91,11 +91,12 @@ def data_count(ctx: rule.Context, path: str, recursive: bool = True) -> int:
 
     :returns: Number of data objects
     """
-    path = misc.escape(path)
-    return list(genquery.Query(ctx, "count(distinct DATA_NAME)",
-                               f"COLL_NAME = '{path}' OR COLL_NAME like '{path}/%'" if recursive else
-                               f"COLL_NAME = '{path}'",
+    escaped_path = misc.escape(path)
+    data = list(genquery.Query(ctx, "count(distinct DATA_NAME)",
+                               f"COLL_NAME = '{escaped_path}' OR COLL_NAME like '{escaped_path}/%'" if recursive else
+                               f"COLL_NAME = '{escaped_path}'",
                                output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2))[0][0]
+    return int(data)
 
 
 def collection_count(ctx: rule.Context, path: str, recursive: bool = True) -> int:
