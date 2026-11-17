@@ -101,12 +101,12 @@ def data_count(ctx: rule.Context, path: str, recursive: bool = True) -> int:
 
 def collection_count(ctx: rule.Context, path: str, recursive: bool = True) -> int:
     """Get a collection's collection count (the amount of collections within a collection)."""
-    path = misc.escape(path)
-    return sum(1 for _ in list(genquery.Query(
-                               ctx, "distinct COLL_ID",
-                               f"COLL_NAME like '{path}/%'" if recursive else
-                               f"COLL_PARENT_NAME = '{path}' AND COLL_NAME like '{path}/%'",
-                               output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2)))
+    escaped_path = misc.escape(path)
+    data = list(genquery.Query(ctx, "count(distinct COLL_ID)",
+                               f"COLL_NAME like '{escaped_path}/%'" if recursive else
+                               f"COLL_PARENT_NAME = '{escaped_path}' AND COLL_NAME like '{escaped_path}/%'",
+                               output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2))[0][0]
+    return int(data)
 
 
 def subcollections(ctx: rule.Context, path: str, recursive: bool = False) -> Iterable:
