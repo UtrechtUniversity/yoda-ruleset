@@ -459,6 +459,20 @@ def json_landing_page_create_json_landing_page(ctx: rule.Context,
     elif license != "Custom":
         license_uri = json_data["System"].get("License_URI", "")
 
+    # Determine license icon.
+    license_icon_exists = False
+    license_icon = ""
+    licenses_list = []
+
+    if config.licenses_with_available_icons is not None:
+        licenses_list = config.licenses_with_available_icons.split(";")
+
+    if licenses_list and license in licenses_list:
+        license_icon_exists = True
+        license_icon = f"/static/img/licenses/{license}.svg"
+    else:
+        log.write(ctx, f"Landing page: license icon not available for license '{license}'")
+
     # Whether the data can be downloaded in the JSON-LD block
     # Conditions are derived from the landingpage template, which activates the download button.
     is_openly_available = no_active_embargo and data_access_restriction.startswith("Open") and not is_deaccession_complete
@@ -508,6 +522,8 @@ def json_landing_page_create_json_landing_page(ctx: rule.Context,
         data_access_restriction=data_access_restriction,
         license=license,
         license_uri=license_uri,
+        license_icon_exists=license_icon_exists,
+        license_icon=license_icon,
         open_access_link=open_access_link,
         funding_reference=funding_reference,
         data_classification=data_classification,
