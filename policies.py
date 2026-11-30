@@ -15,6 +15,7 @@ import session_vars
 import datarequest
 import datarequest_permission_utils
 import folder
+import groups
 import policies_datapackage_status
 import policies_datarequest_status
 import policies_deaccession_status
@@ -23,6 +24,7 @@ import policies_intake
 import replication
 import revisions
 import vault
+import vault_archive_policy_utils
 from policies_utils import *
 from util import *
 
@@ -597,6 +599,14 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
         else:
             return policy.fail("Cannot run DR module temp permission script because DR module has been disabled.")
 
+    # This script schedules archiving or unarchiving of vault data packages as
+    # rodsadmin. Only allow the requests that the vault archive module makes.
+    if cmd == vault_archive_policy_utils.VAULT_ARCHIVE_SCRIPT:
+        if config.enable_data_package_archive:
+            return can_execcmd_vault_archive(ctx, actor, args)
+        else:
+            return policy.fail("Cannot run vault archive script because data package archiving has been disabled.")
+
     # Allow scheduled admin scripts.
     if cmd.startswith('admin-scheduled-'):
         return policy.succeed()
@@ -644,6 +654,46 @@ def can_execcmd_datarequest_temp_permission(ctx: rule.Context,
         request, roles, status, target_is_dac_member, target_is_owner)
     if reason is not None:
         return policy.fail(f'Data request permission change not allowed: {reason}')
+
+    return policy.succeed()
+
+
+def can_execcmd_vault_archive(ctx: rule.Context,
+                              actor: user.User,
+                              args: str) -> policy.Succeed | policy.Fail:
+    """Check a vault data package archive or unarchive request via msiExecCmd.
+
+    Looks up the facts that need iRODS and passes them to the logic in
+    vault_archive_policy_utils. This runs as the actor, so the lookups are the
+    same as those in api_vault_archive and api_vault_extract.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    # Only imported when data package archiving is enabled (see __init__.py).
+    import vault_archive
+
+    try:
+        request = vault_archive_policy_utils.parse_vault_archive_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid vault archive request: {e}')
+
+    try:
+        category = groups.group_category(ctx, request.vault_group)
+        actor_is_datamanager = groups.user_is_datamanager(ctx, category, str(actor))
+        archival_status = vault_archive.vault_archival_status(ctx, request.coll) or None
+        archivable = (request.action == vault_archive_policy_utils.ACTION_ARCHIVE
+                      and vault_archive.vault_archivable(ctx, request.coll))
+    except Exception as e:
+        return policy.fail(f'Could not check vault archive request: {e}')
+
+    reason = vault_archive_policy_utils.vault_archive_denial_reason(
+        request, actor_is_datamanager, archival_status, archivable)
+    if reason is not None:
+        return policy.fail(f'Vault archive request not allowed: {reason}')
 
     return policy.succeed()
 
