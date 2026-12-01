@@ -366,33 +366,50 @@ def pep_api_data_obj_truncate_pre(ctx: rule.Context,
 #     return can_meta_modify(ctx, actor, AvuOpr(mod_avumetadata_inp))
 
 
-# Policy for most AVU changes
-@policy.require()
-def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
-                                     option: str,
-                                     obj_type: str,
-                                     obj_name: str,
-                                     attr: str,
-                                     value: str,
-                                     unit: str) -> policy.Succeed | policy.Fail:
-    actor = user.user_and_zone(ctx)
+def can_meta_modify(ctx: rule.Context,
+                    actor: str,
+                    option: str,
+                    obj_type: str,
+                    obj_name: str,
+                    attr: str,
+                    value: str,
+                    unit: str) -> policy.Succeed | policy.Fail:
+    """Check whether a metadata modification is allowed.
 
-    if obj_type not in ['-d', '-C']:
-        # Metadata policies below only apply to collections.
-        return policy.succeed()
+    This policy applies both to regular metadata modifications (e.g. imeta add/set/rm)
+    and to modifications using the atomic metadata operations API.
 
-    space = pathutil.info(obj_name).space
+    :param ctx:      Combined type of a callback and rei struct
+    :param actor:    User performing the modification
+    :param option:   Metadata operation (add, set, rm, rmw, ...)
+    :param obj_type: Type of the entity, as used by imeta (-d, -C, -R, -u)
+    :param obj_name: Name of the entity (logical path for data objects and collections)
+    :param attr:     Attribute name of the AVU
+    :param value:    Value of the AVU
+    :param unit:     Unit of the AVU
 
-    if space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT] and attr == constants.IISTATUSATTRNAME:
+    :returns: Policy result indicating whether the modification is allowed
+    """
+    category = get_metadata_policy_category(obj_type, obj_name, attr, unit)
+
+    if category is MetadataPolicyCategory.FOLDER_STATUS:
         # Research or deposit folder status change. Validate.
-        if unit != '':
-            return policy.fail('Invalid status attribute')
-        if option not in ['set', 'rm', 'rmw']:
-            # "add" has no meaning on the status attribute, as there must
-            # always be either 0 or 1 instance of this attr.
-            return policy.fail('Only "set" and "rm" operations allowed on folder status attribute')
+        error = get_folder_status_modification_error(option, unit)
+        if error is not None:
+            return policy.fail(error)
 
         if option in ['rm', 'rmw']:
+            # A removal is handled as a transition to FOLDER (no status), which is validated
+            # against the current status. Only allow it if it actually removes the current
+            # status. Otherwise, the pre-transition actions (e.g. unlocking the folder) would be
+            # performed while the catalog removes nothing and the folder keeps its status.
+            # This matters in particular for the atomic metadata operations API, which silently
+            # succeeds when removing a non-existent AVU. See get_folder_status_removal_error.
+            current_status = folder.get_status(ctx, obj_name).value
+            error = get_folder_status_removal_error(option, value, current_status)
+            if error is not None:
+                return policy.fail(error)
+
             option, value = 'set', ''
 
         x = policies_folder_status.can_set_folder_status_attr(ctx, actor, obj_name, value)
@@ -401,19 +418,17 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
 
         return policies_folder_status.pre_status_transition(ctx, obj_name, x[0], x[1])
 
-    elif (space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]
-          and attr in [constants.UUORGMETADATAPREFIX + "revision_scheduled",
-                       constants.UUORGMETADATAPREFIX + "replication_scheduled"]):
+    elif category is MetadataPolicyCategory.SCHEDULED_ORG_METADATA:
         # Research or deposit organizational metadata.
         if user.is_rodsadmin(ctx, actor):
             return policy.succeed()
 
-        if option in ['add']:
+        if is_scheduled_org_metadata_option_allowed(option):
             return policy.succeed()
         else:
             return policy.fail('Only "add" operations allowed on attribute')
 
-    elif space is pathutil.Space.VAULT and attr == constants.IIVAULTSTATUSATTRNAME:
+    elif category is MetadataPolicyCategory.VAULT_STATUS:
         if not user.is_rodsadmin(ctx, actor):
             return policy.fail('No permission to change vault status')
 
@@ -423,7 +438,7 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
 
         return policies_datapackage_status.pre_status_transition(ctx, obj_name, x[0], x[1])
 
-    elif obj_type == '-C' and space is pathutil.Space.RESEARCH and unit.startswith(constants.UUUSERMETADATAROOT + '_'):
+    elif category is MetadataPolicyCategory.RESEARCH_USER_METADATA:
         # Research package metadata, set when saving the metadata form.
         # Allow if object is not locked.
 
@@ -432,7 +447,7 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
         else:
             return policy.fail('Folder is locked')
 
-    elif space is pathutil.Space.DATAREQUEST and attr == datarequest.DATAREQUESTSTATUSATTRNAME:
+    elif category is MetadataPolicyCategory.DATAREQUEST_STATUS:
         # Check if user is permitted to change the status
         if not user.is_rodsadmin(ctx, actor):
             return policy.fail('No permission to change datarequest status')
@@ -444,6 +459,52 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
         # Allow metadata operations in general if they do not affect reserved
         # attributes.
         return policy.succeed()
+
+
+# Policy for most AVU changes
+@policy.require()
+def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
+                                     option: str,
+                                     obj_type: str,
+                                     obj_name: str,
+                                     attr: str,
+                                     value: str,
+                                     unit: str) -> policy.Succeed | policy.Fail:
+    return can_meta_modify(ctx, user.user_and_zone(ctx), option, obj_type, obj_name, attr, value, unit)
+
+
+# Policy for AVU changes using the atomic metadata operations API
+@policy.require()
+def pep_api_atomic_apply_metadata_operations_pre(ctx: rule.Context,
+                                                 instance_name: str,
+                                                 rs_comm: object,
+                                                 json_input: object,
+                                                 json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_atomic_apply_metadata_operations_pre')
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    request = get_atomic_metadata_operations(raw_input)
+    if request is None:
+        # Deny requests we cannot inspect, rather than letting them through unchecked.
+        return policy.fail('Could not parse atomic metadata operations input')
+
+    if request.obj_type in ['-d', '-C'] and not pathutil.is_canonical_logical_path(request.obj_name):
+        # The policy checks are based on the logical path, so non-canonical spellings
+        # of a path could be used to bypass them.
+        return policy.fail(f'Atomic metadata operations not allowed for non-canonical path <{request.obj_name}>')
+
+    # Apply the same policy as for regular metadata modifications to each operation.
+    actor = user.user_and_zone(ctx)
+    for option, attr, value, unit in request.operations:
+        x = can_meta_modify(ctx, actor, option, request.obj_type, request.obj_name, attr, value, unit)
+        if not x:
+            return x
+
+    return policy.succeed()
 
 
 # imeta mod
@@ -491,18 +552,28 @@ def py_acPreProcForModifyAVUMetadata_cp(ctx: rule.Context, option: str, t_src: s
     return policy.succeed()
 
 
-# This PEP is called after an AVU is added (option = 'add'), set (option =
-# 'set') or removed (option = 'rm') in the research area or the vault. Post
-# conditions defined in folder.py and iiVaultTransitions.r
-# are called here.
-@rule.make()
-def py_acPostProcForModifyAVUMetadata(ctx: rule.Context,
-                                      option: str,
-                                      obj_type: str,
-                                      obj_name: str,
-                                      attr: str,
-                                      value: str,
-                                      unit: str) -> None:
+def post_meta_modify(ctx: rule.Context,
+                     option: str,
+                     obj_type: str,
+                     obj_name: str,
+                     attr: str,
+                     value: str,
+                     unit: str) -> None:
+    """Perform post conditions after a metadata modification.
+
+    This is called after an AVU is added (option = 'add'), set (option = 'set')
+    or removed (option = 'rm') in the research area or the vault, both for regular
+    metadata modifications and for modifications using the atomic metadata operations
+    API. Post conditions defined in folder.py and iiVaultTransitions.r are called here.
+
+    :param ctx:      Combined type of a callback and rei struct
+    :param option:   Metadata operation (add, set, rm, rmw, ...)
+    :param obj_type: Type of the entity, as used by imeta (-d, -C, -R, -u)
+    :param obj_name: Name of the entity (logical path for data objects and collections)
+    :param attr:     Attribute name of the AVU
+    :param value:    Value of the AVU
+    :param unit:     Unit of the AVU
+    """
     info = pathutil.info(obj_name)
 
     if attr == constants.IISTATUSATTRNAME and info.space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]:
@@ -519,6 +590,56 @@ def py_acPostProcForModifyAVUMetadata(ctx: rule.Context,
     # Send emails after datarequest status transition if appropriate
     elif attr == datarequest.DATAREQUESTSTATUSATTRNAME and info.space is pathutil.Space.DATAREQUEST:
         policies_datarequest_status.post_status_transition(ctx, obj_name, value)
+
+
+# This PEP is called after an AVU is added (option = 'add'), set (option =
+# 'set') or removed (option = 'rm') in the research area or the vault.
+@rule.make()
+def py_acPostProcForModifyAVUMetadata(ctx: rule.Context,
+                                      option: str,
+                                      obj_type: str,
+                                      obj_name: str,
+                                      attr: str,
+                                      value: str,
+                                      unit: str) -> None:
+    post_meta_modify(ctx, option, obj_type, obj_name, attr, value, unit)
+
+
+# This PEP is called after the operations of a request to the atomic metadata operations
+# API have been applied successfully. Post conditions are performed for each operation in
+# order, in the same way as for the equivalent regular metadata modification.
+@rule.make()
+def pep_api_atomic_apply_metadata_operations_post(ctx: rule.Context,
+                                                  instance_name: str,
+                                                  rs_comm: object,
+                                                  json_input: object,
+                                                  json_output: object) -> None:
+    log.debug(ctx, 'pep_api_atomic_apply_metadata_operations_post')
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    request = get_atomic_metadata_operations(raw_input)
+    if request is None:
+        # Should not happen, since the pre-PEP denies requests that cannot be parsed.
+        log.write(ctx, 'pep_api_atomic_apply_metadata_operations_post: could not parse atomic metadata operations input')
+        return
+
+    # Perform post conditions for all operations, even if one of them fails, since all
+    # operations have already been applied. Report the first error afterwards.
+    first_error = None
+    for index, (option, attr, value, unit) in enumerate(request.operations):
+        try:
+            post_meta_modify(ctx, option, request.obj_type, request.obj_name, attr, value, unit)
+        except Exception as e:
+            log.write(ctx, f'pep_api_atomic_apply_metadata_operations_post: post conditions failed for operation {index} on <{request.obj_name}>: {e}')
+            if first_error is None:
+                first_error = e
+
+    if first_error is not None:
+        raise first_error
 # }}}
 
 

@@ -1,15 +1,17 @@
 """iRODS policy utility functions"""
 
-__copyright__ = 'Copyright (c) 2024-2025, Utrecht University'
+__copyright__ = 'Copyright (c) 2024-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import ast
 import re
-from typing import List, Optional, Set, Tuple
+from enum import Enum
+from typing import List, NamedTuple, Optional, Set, Tuple
 
+import orjson
 
 from config import Config, config
-from util import pathutil, rule, user
+from util import constants, misc, pathutil, rule, user
 from util.genquery_col_constants import *
 
 
@@ -251,3 +253,219 @@ def is_forwarded_pam_auth_request(proxy_user_data: dict,
     return (proxy_user_data['authentication_info']['privilege_level'] == LOCAL_PRIV_USER_AUTH
             and auth_scheme == 'pam_password'
             and auth_operation == 'auth_agent_auth_request')
+
+
+# Name of the data request status attribute. This value must match DATAREQUESTSTATUSATTRNAME
+# in datarequest.py. It is duplicated here so that this module does not depend on the
+# data request module, and the metadata policy logic can be unit tested.
+DATAREQUEST_STATUS_ATTR_NAME = "status"
+
+
+class MetadataPolicyCategory(Enum):
+    """Category of a metadata modification, which determines which policy checks apply to it."""
+
+    # Metadata modifications that are allowed in general, because they do not affect
+    # reserved attributes, or apply to an entity other than a collection or data object.
+    UNRESTRICTED = 'unrestricted'
+
+    # Change of the status attribute of a research or deposit folder.
+    FOLDER_STATUS = 'folder_status'
+
+    # Change of research or deposit organizational metadata for scheduling revisions / replication.
+    SCHEDULED_ORG_METADATA = 'scheduled_org_metadata'
+
+    # Change of the status attribute of a vault data package.
+    VAULT_STATUS = 'vault_status'
+
+    # Change of research package metadata, which is set when saving the metadata form.
+    RESEARCH_USER_METADATA = 'research_user_metadata'
+
+    # Change of the status attribute of a data request.
+    DATAREQUEST_STATUS = 'datarequest_status'
+
+
+def get_metadata_policy_category(obj_type: str,
+                                 obj_name: str,
+                                 attr: str,
+                                 unit: str) -> MetadataPolicyCategory:
+    """Determine which category of metadata policy checks applies to a metadata modification.
+
+    :param obj_type: Type of the entity, as used by imeta (-d, -C, -R, -u)
+    :param obj_name: Name of the entity (logical path for data objects and collections)
+    :param attr:     Attribute name of the AVU
+    :param unit:     Unit of the AVU
+
+    :returns: Category of policy checks for this modification
+    """
+    if obj_type not in ['-d', '-C']:
+        # Metadata policies only apply to collections and data objects.
+        return MetadataPolicyCategory.UNRESTRICTED
+
+    space = pathutil.info(obj_name).space
+
+    if space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT] and attr == constants.IISTATUSATTRNAME:
+        return MetadataPolicyCategory.FOLDER_STATUS
+
+    elif (space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]
+          and attr in [constants.UUORGMETADATAPREFIX + "revision_scheduled",
+                       constants.UUORGMETADATAPREFIX + "replication_scheduled"]):
+        return MetadataPolicyCategory.SCHEDULED_ORG_METADATA
+
+    elif space is pathutil.Space.VAULT and attr == constants.IIVAULTSTATUSATTRNAME:
+        return MetadataPolicyCategory.VAULT_STATUS
+
+    elif obj_type == '-C' and space is pathutil.Space.RESEARCH and unit.startswith(constants.UUUSERMETADATAROOT + '_'):
+        return MetadataPolicyCategory.RESEARCH_USER_METADATA
+
+    elif space is pathutil.Space.DATAREQUEST and attr == DATAREQUEST_STATUS_ATTR_NAME:
+        return MetadataPolicyCategory.DATAREQUEST_STATUS
+
+    else:
+        return MetadataPolicyCategory.UNRESTRICTED
+
+
+def get_folder_status_modification_error(option: str, unit: str) -> Optional[str]:
+    """Validate the form of a modification of the folder status attribute.
+
+    :param option: Metadata operation (add, set, rm, rmw, ...)
+    :param unit:   Unit of the AVU
+
+    :returns: Reason why the modification is not allowed, or None if its form is valid
+    """
+    if unit != '':
+        return 'Invalid status attribute'
+
+    if option not in ['set', 'rm', 'rmw']:
+        # "add" has no meaning on the status attribute, as there must
+        # always be either 0 or 1 instance of this attr.
+        return 'Only "set" and "rm" operations allowed on folder status attribute'
+
+    return None
+
+
+def get_folder_status_removal_error(option: str, value: str, current_status: str) -> Optional[str]:
+    """Check whether a removal of the folder status attribute removes the current status.
+
+    The metadata policy treats removing the folder status attribute as a transition
+    from the current status to FOLDER (no status), and the pre-transition actions
+    (e.g. removing the folder locks) are performed before the AVU is actually removed.
+    The transition is validated against the current status, not against the value in
+    the request. So without this check, a request that removes a status value that the
+    folder does not have would be validated and acted upon as if the current status
+    were removed, while the catalog removes nothing:
+
+    - imeta rm / rmw: the catalog operation fails, but the pre-transition actions
+      (e.g. unlocking the folder) have already been performed.
+    - The atomic metadata operations API: removing a non-existent AVU silently succeeds,
+      so the request succeeds and the post-transition actions are performed as well.
+
+    For example, a user could unlock a submitted folder by removing a bogus status value,
+    while the folder keeps its SUBMITTED status. To prevent this, a removal is only allowed
+    if it matches the current status, so that the AVU is really removed and the status
+    transition actually takes place.
+
+    :param option:         Metadata operation (add, set, rm, rmw, ...)
+    :param value:          Value of the AVU (an SQL LIKE pattern for rmw)
+    :param current_status: Current value of the folder status attribute ('' if the folder has no status)
+
+    :returns: Reason why the removal is not allowed, or None if it is allowed or the operation is not a removal
+    """
+    if option == 'rm':
+        matches = value == current_status
+    elif option == 'rmw':
+        matches = misc.sql_like_match(value, current_status)
+    else:
+        return None
+
+    if current_status == '' or not matches:
+        return 'Folder status to remove does not match current folder status'
+
+    return None
+
+
+def is_scheduled_org_metadata_option_allowed(option: str) -> bool:
+    """Check whether a regular user may perform a metadata operation on scheduling metadata.
+
+    :param option: Metadata operation (add, set, rm, rmw, ...)
+
+    :returns: Boolean indicating whether a regular user may perform this operation
+    """
+    return option in ['add']
+
+
+class AtomicMetadataRequest(NamedTuple):
+    """Request to the atomic metadata operations API, expressed in terms of imeta operations."""
+
+    obj_type:   str                                 # -d, -C, -R or -u
+    obj_name:   str                                 # Name of the entity
+    operations: List[Tuple[str, str, str, str]]     # List of (option, attribute, value, unit)
+
+
+# Mapping of atomic metadata operations API entity types to imeta object types.
+ATOMIC_METADATA_ENTITY_TYPES = {'collection':  '-C',
+                                'data_object': '-d',
+                                'resource':    '-R',
+                                'user':        '-u'}
+
+# Mapping of atomic metadata operations to equivalent imeta operations.
+ATOMIC_METADATA_OPERATIONS = {'add':    'add',
+                              'remove': 'rm'}
+
+
+def get_atomic_metadata_operations(json_input: bytes) -> Optional[AtomicMetadataRequest]:
+    """Parse the input of the atomic metadata operations API.
+
+    The input of the atomic metadata operations API (rc_atomic_apply_metadata_operations,
+    API number 20002) is a JSON object with an "entity_name" string, an "entity_type" string,
+    an optional "admin_mode" boolean and a list of "operations". Each operation has an
+    "operation" (add or remove), an "attribute", a "value" and optional "units".
+    The client library includes the terminating NUL byte in the buffer.
+
+    Operations are converted to the equivalent imeta operations, so that the same
+    policy logic can be applied as for regular metadata modifications.
+
+    :param json_input: Raw input buffer of the API request
+
+    :returns: Parsed request, or None if the input could not be parsed or is not valid
+    """
+    try:
+        data = orjson.loads(json_input.rstrip(b'\x00').decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    entity_name = data.get('entity_name')
+    entity_type = data.get('entity_type')
+    operations = data.get('operations')
+
+    if (not isinstance(entity_name, str)
+            or not isinstance(entity_type, str)
+            or entity_type not in ATOMIC_METADATA_ENTITY_TYPES
+            or not isinstance(operations, list)):
+        return None
+
+    if 'admin_mode' in data and not isinstance(data['admin_mode'], bool):
+        return None
+
+    result = []
+    for operation in operations:
+        if not isinstance(operation, dict):
+            return None
+
+        op = operation.get('operation')
+        attr = operation.get('attribute')
+        value = operation.get('value')
+        unit = operation.get('units', '')
+
+        if (not isinstance(op, str)
+                or op not in ATOMIC_METADATA_OPERATIONS
+                or not isinstance(attr, str)
+                or not isinstance(value, str)
+                or not isinstance(unit, str)):
+            return None
+
+        result.append((ATOMIC_METADATA_OPERATIONS[op], attr, value, unit))
+
+    return AtomicMetadataRequest(ATOMIC_METADATA_ENTITY_TYPES[entity_type], entity_name, result)
