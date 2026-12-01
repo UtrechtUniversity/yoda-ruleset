@@ -1,6 +1,6 @@
 """Unit tests for the policies"""
 
-__copyright__ = 'Copyright (c) 2023-2024, Utrecht University'
+__copyright__ = 'Copyright (c) 2023-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import sys
@@ -15,7 +15,7 @@ sys.path.append('..')
 for _irods_module in ('genquery', 'session_vars', 'irods_types'):
     sys.modules.setdefault(_irods_module, MagicMock())
 
-from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_session_refusal_reason, is_forwarded_pam_auth_request, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
+from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_session_refusal_reason, is_forwarded_pam_auth_request, is_privileged_proxy_user, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
 from util import config  # noqa: E402
 
 
@@ -252,3 +252,17 @@ class PoliciesTest(TestCase):
             'pam_password',
             'auth_agent_auth_response',
         ))
+
+    def test_is_privileged_proxy_user(self):
+        def proxy(level):
+            return {'user_name': 'x', 'irods_zone': 'tempZone',
+                    'authentication_info': {'privilege_level': level}}
+        self.assertTrue(is_privileged_proxy_user(proxy(5)))
+        self.assertTrue(is_privileged_proxy_user(proxy('5')))
+        self.assertFalse(is_privileged_proxy_user(proxy(4)))  # Privileged remote user
+        self.assertFalse(is_privileged_proxy_user(proxy(3)))  # Local user
+        self.assertFalse(is_privileged_proxy_user(proxy(0)))
+        self.assertFalse(is_privileged_proxy_user(proxy(None)))
+        self.assertFalse(is_privileged_proxy_user(proxy('rodsadmin')))
+        self.assertFalse(is_privileged_proxy_user({}))
+        self.assertFalse(is_privileged_proxy_user({'authentication_info': {}}))
