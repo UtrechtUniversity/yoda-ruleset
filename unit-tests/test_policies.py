@@ -15,7 +15,7 @@ sys.path.append('..')
 for _irods_module in ('genquery', 'session_vars', 'irods_types'):
     sys.modules.setdefault(_irods_module, MagicMock())
 
-from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_session_refusal_reason, is_forwarded_pam_auth_request, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
+from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_atomic_acl_operations_logical_path, get_session_refusal_reason, is_acl_modification_restricted_path, is_forwarded_pam_auth_request, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
 from util import config  # noqa: E402
 
 
@@ -252,3 +252,27 @@ class PoliciesTest(TestCase):
             'pam_password',
             'auth_agent_auth_response',
         ))
+
+    def test_get_atomic_acl_operations_logical_path(self):
+        valid = b'{"logical_path": "/tempZone/home/research-a/x", "operations": [{"entity_name": "u", "acl": "own"}]}'
+        self.assertEqual(get_atomic_acl_operations_logical_path(valid), "/tempZone/home/research-a/x")
+        self.assertIsNone(get_atomic_acl_operations_logical_path(b''))
+        self.assertIsNone(get_atomic_acl_operations_logical_path(b'not json'))
+        self.assertIsNone(get_atomic_acl_operations_logical_path(b'[]'))
+        self.assertIsNone(get_atomic_acl_operations_logical_path(b'{"operations": []}'))
+        self.assertIsNone(get_atomic_acl_operations_logical_path(b'{"logical_path": 42}'))
+        self.assertIsNone(get_atomic_acl_operations_logical_path(b'\xff\xfe'))
+
+    def test_is_acl_modification_restricted_path(self):
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a"))
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a/x/y"))
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/deposit-a/x"))
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home//research-a/x"))
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone//home/research-a/"))
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/rods/../research-a/x"))
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/./research-a"))
+        self.assertFalse(is_acl_modification_restricted_path("/tempZone/home/vault-a/x"))
+        self.assertFalse(is_acl_modification_restricted_path("/tempZone/home/datamanager-a/x"))
+        self.assertFalse(is_acl_modification_restricted_path("/tempZone/home/rods/x"))
+        # Conservative: denied, because the path as given is in research space.
+        self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a/../rods"))

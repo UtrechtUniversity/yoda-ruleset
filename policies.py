@@ -536,9 +536,37 @@ def pep_api_mod_access_control_pre(ctx: rule.Context,
         return policy.succeed()
 
     path = str(mod_access_control_inp.path)
-    if pathutil.info(path).space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]:
+    if is_acl_modification_restricted_path(path):
         # Prevent ichmod in research and deposit space by normal users.
-        return policy.fail('Mod access control not allowed')
+        return policy.fail(f'ACL modification not allowed for path <{path}>')
+
+    return policy.succeed()
+
+
+@policy.require()
+def pep_api_atomic_apply_acl_operations_pre(ctx: rule.Context,
+                                            instance_name: str,
+                                            rs_comm: object,
+                                            json_input: object,
+                                            json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_atomic_apply_acl_operations_pre')
+    actor = user.user_and_zone(ctx)
+    if user.is_rodsadmin(ctx, actor):
+        return policy.succeed()
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    path = get_atomic_acl_operations_logical_path(raw_input)
+    if path is None:
+        # Deny requests we cannot inspect, rather than letting them through unchecked.
+        return policy.fail('Could not parse atomic ACL operations input')
+
+    if is_acl_modification_restricted_path(path):
+        # Prevent ACL changes in research and deposit space by normal users.
+        return policy.fail(f'Atomic ACL operations not allowed for path <{path}>')
 
     return policy.succeed()
 

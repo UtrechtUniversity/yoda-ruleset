@@ -4,9 +4,11 @@ __copyright__ = 'Copyright (c) 2024-2025, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import ast
+import posixpath
 import re
 from typing import List, Optional, Set, Tuple
 
+import orjson
 
 from config import Config, config
 from util import pathutil, rule, user
@@ -251,3 +253,48 @@ def is_forwarded_pam_auth_request(proxy_user_data: dict,
     return (proxy_user_data['authentication_info']['privilege_level'] == LOCAL_PRIV_USER_AUTH
             and auth_scheme == 'pam_password'
             and auth_operation == 'auth_agent_auth_request')
+
+
+def get_atomic_acl_operations_logical_path(json_input: bytes) -> Optional[str]:
+    """Extract the logical path from the input of the atomic ACL operations API.
+
+    The input of the atomic ACL operations API (rc_atomic_apply_acl_operations,
+    API number 20005) is a JSON object with a "logical_path" string and a list of
+    "operations". The client library includes the terminating NUL byte in the buffer.
+
+    :param json_input: Raw input buffer of the API request
+
+    :returns: Logical path, or None if the input could not be parsed
+    """
+    try:
+        data = orjson.loads(json_input.rstrip(b'\x00').decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    logical_path = data.get('logical_path')
+    if not isinstance(logical_path, str):
+        return None
+
+    return logical_path
+
+
+def is_acl_modification_restricted_path(path: str) -> bool:
+    """Check whether ACL modifications by regular users are prohibited on a path.
+
+    Regular users are not allowed to change ACLs in research and deposit space.
+    The path is checked both as given and in normalized form (duplicate slashes,
+    trailing slashes and '.'/'..' components removed), so that non-canonical
+    spellings of a path cannot be used to bypass the check.
+
+    :param path: Logical path to check
+
+    :returns: Boolean indicating whether ACL modifications are restricted for this path
+    """
+    restricted_spaces = [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]
+    normalized_path = posixpath.normpath(re.sub('/+', '/', path))
+
+    return any(pathutil.info(p).space in restricted_spaces
+               for p in (path, normalized_path))
