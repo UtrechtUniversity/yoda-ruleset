@@ -25,8 +25,8 @@ import policies_intake
 import replication
 import revisions
 import vault
-import vault_utils
 import vault_archive_policy_utils
+import vault_utils
 from policies_utils import *
 from util import *
 
