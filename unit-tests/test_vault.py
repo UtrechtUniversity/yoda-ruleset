@@ -163,7 +163,7 @@ class VaultCopyToResearchPolicyTest(TestCase):
             parse_copy_to_research_args(copy_args(receiver=ACTOR + "\n"), ACTOR)
 
     def test_parse_rejects_invalid_retry_count(self):
-        for retry in ["", "-1", "1.0", "one", " 1"]:
+        for retry in ["", "-1", "1.0", "1,0", "one", " 1"]:
             with self.assertRaises(ValueError, msg=retry):
                 parse_copy_to_research_args(copy_args(retry=retry), ACTOR)
 
