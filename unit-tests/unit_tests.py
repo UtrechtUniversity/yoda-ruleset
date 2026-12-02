@@ -17,7 +17,7 @@ from test_util_misc import UtilMiscTest
 from test_util_pathutil import UtilPathutilTest
 from test_util_schema_utils import SchemaUtilsTest
 from test_util_yoda_names import UtilYodaNamesTest
-from test_vault import VaultTest
+from test_vault import VaultCopyToResearchPolicyTest, VaultTest
 from test_vault_archive_policy_utils import VaultArchivePolicyUtilsTest
 
 
@@ -46,6 +46,7 @@ def suite():
     test_suite.addTest(makeSuite(UtilMiscTest))
     test_suite.addTest(makeSuite(UtilPathutilTest))
     test_suite.addTest(makeSuite(UtilYodaNamesTest))
+    test_suite.addTest(makeSuite(VaultCopyToResearchPolicyTest))
     test_suite.addTest(makeSuite(VaultTest))
     test_suite.addTest(makeSuite(VaultArchivePolicyUtilsTest))
     return test_suite
