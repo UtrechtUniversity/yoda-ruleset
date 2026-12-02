@@ -215,11 +215,10 @@ def api_vault_copy_to_research(ctx: rule.Context, coll_origin: str, coll_target:
         return api.Error('PackageAlreadyPresentInTarget', 'This datapackage is already present at the specified location')
 
     # Check user permissions.
+    # This matches the check in can_execcmd_copy_to_research in policies.py.
     user_full_name = user.full_name(ctx)
-    category       = groups.group_category(ctx, group_name)
-    is_datamanager = groups.user_is_datamanager(ctx, category, user_full_name)
 
-    if not is_datamanager and not collection.exists(ctx, coll_origin):
+    if not collection.exists(ctx, coll_origin):
         return api.Error('NoPermissions', 'Insufficient rights to perform this action')
 
     # Check for possible locks on target collection.
@@ -280,6 +279,10 @@ def rule_vault_copy_to_research(ctx: rule.Context, coll_origin: str, coll_target
 
     :returns:           True if operation succeeded or entered retry logic, False if target already existed
     """
+    if not user.is_rodsadmin(ctx):
+        log.write(ctx, "rule_vault_copy_to_research needs to be invoked by rodsadmin user.")
+        return
+
     # Decode base64-encoded paths
     try:
         decoded_origin = base64.b64decode(coll_origin).decode('utf-8')
