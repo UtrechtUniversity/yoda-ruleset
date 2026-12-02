@@ -26,6 +26,7 @@ import replication
 import revisions
 import vault
 import vault_utils
+import vault_archive_policy_utils
 from policies_utils import *
 from util import *
 
@@ -539,9 +540,37 @@ def pep_api_mod_access_control_pre(ctx: rule.Context,
         return policy.succeed()
 
     path = str(mod_access_control_inp.path)
-    if pathutil.info(path).space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]:
+    if is_acl_modification_restricted_path(path):
         # Prevent ichmod in research and deposit space by normal users.
-        return policy.fail('Mod access control not allowed')
+        return policy.fail(f'ACL modification not allowed for path <{path}>')
+
+    return policy.succeed()
+
+
+@policy.require()
+def pep_api_atomic_apply_acl_operations_pre(ctx: rule.Context,
+                                            instance_name: str,
+                                            rs_comm: object,
+                                            json_input: object,
+                                            json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_atomic_apply_acl_operations_pre')
+    actor = user.user_and_zone(ctx)
+    if user.is_rodsadmin(ctx, actor):
+        return policy.succeed()
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    path = get_atomic_acl_operations_logical_path(raw_input)
+    if path is None:
+        # Deny requests we cannot inspect, rather than letting them through unchecked.
+        return policy.fail('Could not parse atomic ACL operations input')
+
+    if is_acl_modification_restricted_path(path):
+        # Prevent ACL changes in research and deposit space by normal users.
+        return policy.fail(f'Atomic ACL operations not allowed for path <{path}>')
 
     return policy.succeed()
 
@@ -576,6 +605,14 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
             return can_execcmd_datarequest_temp_permission(ctx, actor, args)
         else:
             return policy.fail("Cannot run DR module temp permission script because DR module has been disabled.")
+
+    # This script schedules archiving or unarchiving of vault data packages as
+    # rodsadmin. Only allow the requests that the vault archive module makes.
+    if cmd == vault_archive_policy_utils.VAULT_ARCHIVE_SCRIPT:
+        if config.enable_data_package_archive:
+            return can_execcmd_vault_archive(ctx, actor, args)
+        else:
+            return policy.fail("Cannot run vault archive script because data package archiving has been disabled.")
 
     # Allow scheduled admin scripts.
     if cmd.startswith('admin-scheduled-'):
@@ -672,6 +709,46 @@ def can_execcmd_datarequest_temp_permission(ctx: rule.Context,
         request, roles, status, target_is_dac_member, target_is_owner)
     if reason is not None:
         return policy.fail(f'Data request permission change not allowed: {reason}')
+
+    return policy.succeed()
+
+
+def can_execcmd_vault_archive(ctx: rule.Context,
+                              actor: user.User,
+                              args: str) -> policy.Succeed | policy.Fail:
+    """Check a vault data package archive or unarchive request via msiExecCmd.
+
+    Looks up the facts that need iRODS and passes them to the logic in
+    vault_archive_policy_utils. This runs as the actor, so the lookups are the
+    same as those in api_vault_archive and api_vault_extract.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    # Only imported when data package archiving is enabled (see __init__.py).
+    import vault_archive
+
+    try:
+        request = vault_archive_policy_utils.parse_vault_archive_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid vault archive request: {e}')
+
+    try:
+        category = groups.group_category(ctx, request.vault_group)
+        actor_is_datamanager = groups.user_is_datamanager(ctx, category, str(actor))
+        archival_status = vault_archive.vault_archival_status(ctx, request.coll) or None
+        archivable = (request.action == vault_archive_policy_utils.ACTION_ARCHIVE
+                      and vault_archive.vault_archivable(ctx, request.coll))
+    except Exception as e:
+        return policy.fail(f'Could not check vault archive request: {e}')
+
+    reason = vault_archive_policy_utils.vault_archive_denial_reason(
+        request, actor_is_datamanager, archival_status, archivable)
+    if reason is not None:
+        return policy.fail(f'Vault archive request not allowed: {reason}')
 
     return policy.succeed()
 
