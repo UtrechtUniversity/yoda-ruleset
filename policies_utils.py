@@ -4,6 +4,7 @@ __copyright__ = 'Copyright (c) 2024-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import ast
+import posixpath
 import re
 from enum import Enum
 from typing import List, NamedTuple, Optional, Set, Tuple
@@ -11,7 +12,7 @@ from typing import List, NamedTuple, Optional, Set, Tuple
 import orjson
 
 from config import Config, config
-from util import constants, misc, pathutil, rule, user
+from util import constants, misc, pathutil, rule, user, yoda_names
 from util.genquery_col_constants import *
 
 
@@ -393,6 +394,74 @@ def is_scheduled_org_metadata_option_allowed(option: str) -> bool:
     return option in ['add']
 
 
+# Range of the balance IDs in the values of the scheduling metadata. Must match the range
+# used when scheduling replication (replication.py) and revisions (revisions.py).
+SCHEDULED_ORG_METADATA_BALANCE_ID_MIN = 1
+SCHEDULED_ORG_METADATA_BALANCE_ID_MAX = 64
+
+
+def is_valid_scheduling_balance_id(balance_id: str) -> bool:
+    """Check whether a string is a valid balance ID for scheduling metadata.
+
+    :param balance_id: String to validate as balance ID
+
+    :returns: Boolean indicating whether the string is a valid balance ID
+    """
+    # Only accept plain ASCII digits: int() also accepts e.g. whitespace, signs and non-ASCII digits.
+    return (re.fullmatch(r'[0-9]{1,2}', balance_id, flags=re.ASCII) is not None
+            and SCHEDULED_ORG_METADATA_BALANCE_ID_MIN <= int(balance_id) <= SCHEDULED_ORG_METADATA_BALANCE_ID_MAX)
+
+
+def get_scheduled_org_metadata_value_error(attr: str, value: str) -> Optional[str]:
+    """Validate the format of the value of scheduling metadata added by a regular user.
+
+    Regular users may add the scheduling attributes, because the ruleset schedules
+    replication and revisions in the context of the user who uploads or changes a
+    data object. The batch replication and revision jobs process these AVUs with
+    rodsadmin privileges and trust their values:
+
+    - The jobs parse the balance ID with int() before checking whether the data
+      object belongs to their balance range. An invalid value makes every job run
+      fail on that data object, which can block processing for all users.
+    - The resource names are used as source and destination of the replication
+      and are included in the options of the replication call, separated by '++++'.
+      Characters such as '+' and '=' could be used to inject additional options.
+
+    Therefore, the value must have exactly the format that the ruleset itself uses:
+
+    - org_replication_scheduled: "<source resource>,<destination resource>,<balance ID>"
+    - org_revision_scheduled:    "<resource>,<balance ID>"
+
+    Resource names must be valid iRODS resource names. Whether the resources exist
+    is not checked.
+
+    :param attr:  Attribute name of the AVU
+    :param value: Value of the AVU
+
+    :returns: Reason why the value is not allowed, or None if its format is valid or the attribute is not scheduling metadata
+    """
+    parts = value.split(',')
+
+    if attr == constants.UUORGMETADATAPREFIX + "replication_scheduled":
+        valid = (len(parts) == 3
+                 and yoda_names.is_valid_resource_name(parts[0])
+                 and yoda_names.is_valid_resource_name(parts[1])
+                 and is_valid_scheduling_balance_id(parts[2]))
+        expected = '<source resource>,<destination resource>,<balance ID>'
+    elif attr == constants.UUORGMETADATAPREFIX + "revision_scheduled":
+        valid = (len(parts) == 2
+                 and yoda_names.is_valid_resource_name(parts[0])
+                 and is_valid_scheduling_balance_id(parts[1]))
+        expected = '<resource>,<balance ID>'
+    else:
+        return None
+
+    if not valid:
+        return f'Invalid value for attribute {attr}, expected format: {expected}'
+
+    return None
+
+
 class AtomicMetadataRequest(NamedTuple):
     """Request to the atomic metadata operations API, expressed in terms of imeta operations."""
 
@@ -469,3 +538,79 @@ def get_atomic_metadata_operations(json_input: bytes) -> Optional[AtomicMetadata
         result.append((ATOMIC_METADATA_OPERATIONS[op], attr, value, unit))
 
     return AtomicMetadataRequest(ATOMIC_METADATA_ENTITY_TYPES[entity_type], entity_name, result)
+
+
+def get_atomic_folder_status_operations_error(request: AtomicMetadataRequest) -> Optional[str]:
+    """Check whether a request to the atomic metadata operations API combines folder status changes with other operations.
+
+    The policy for folder status changes does not only validate the change: it also performs
+    the pre-transition actions (e.g. unlocking the folder or clearing its provenance log).
+    These actions are committed immediately, independently of the atomic metadata operations.
+    The operations of an atomic request are checked one by one, so if a folder status change is
+    combined with other operations, the actions of the folder status change could be performed
+    even though the request as a whole is denied or the operations are not all applied as
+    validated. For example, removing the current SUBMITTED status followed by an operation that
+    is not allowed would unlock the folder, while it keeps its SUBMITTED status. Similarly,
+    repeating a removal of the folder status would perform the transition actions twice.
+
+    Therefore, a folder status change must be the only operation in an atomic request, so that
+    the pre-transition actions and the change itself either both take place or neither does.
+    The ruleset itself does not change the folder status using this API.
+
+    :param request: Parsed request to the atomic metadata operations API
+
+    :returns: Reason why the request is not allowed, or None if it does not combine folder status changes with other operations
+    """
+    has_folder_status_operation = any(
+        get_metadata_policy_category(request.obj_type, request.obj_name, attr, unit) is MetadataPolicyCategory.FOLDER_STATUS
+        for _, attr, _, unit in request.operations)
+
+    if has_folder_status_operation and len(request.operations) != 1:
+        return 'A folder status change must be the only operation in an atomic metadata request'
+
+    return None
+
+
+def get_atomic_acl_operations_logical_path(json_input: bytes) -> Optional[str]:
+    """Extract the logical path from the input of the atomic ACL operations API.
+
+    The input of the atomic ACL operations API (rc_atomic_apply_acl_operations,
+    API number 20005) is a JSON object with a "logical_path" string and a list of
+    "operations". The client library includes the terminating NUL byte in the buffer.
+
+    :param json_input: Raw input buffer of the API request
+
+    :returns: Logical path, or None if the input could not be parsed
+    """
+    try:
+        data = orjson.loads(json_input.rstrip(b'\x00').decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    logical_path = data.get('logical_path')
+    if not isinstance(logical_path, str):
+        return None
+
+    return logical_path
+
+
+def is_acl_modification_restricted_path(path: str) -> bool:
+    """Check whether ACL modifications by regular users are prohibited on a path.
+
+    Regular users are not allowed to change ACLs in research and deposit space.
+    The path is checked both as given and in normalized form (duplicate slashes,
+    trailing slashes and '.'/'..' components removed), so that non-canonical
+    spellings of a path cannot be used to bypass the check.
+
+    :param path: Logical path to check
+
+    :returns: Boolean indicating whether ACL modifications are restricted for this path
+    """
+    restricted_spaces = [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]
+    normalized_path = posixpath.normpath(re.sub('/+', '/', path))
+
+    return any(pathutil.info(p).space in restricted_spaces
+               for p in (path, normalized_path))

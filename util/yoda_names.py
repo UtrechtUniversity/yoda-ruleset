@@ -137,3 +137,18 @@ def is_valid_schema_id(schema_id: str) -> bool:
     if schema_id == "":
         return True
     return re.search(r"^[a-zA-Z0-9\-]+\-[0-9]+$", schema_id) is not None
+
+
+def is_valid_resource_name(name: str) -> bool:
+    """Check whether a string is a valid iRODS resource name.
+
+    This uses the same rules as the iRODS server applies when a resource is created
+    (validate_resource_name in the iRODS database plugin): the name is 1 to 63
+    characters long, starts and ends with a word character ([A-Za-z0-9_]) and may
+    contain non-consecutive dashes. It does not check whether the resource exists.
+
+    :param name: String to validate as resource name
+
+    :returns: Boolean indicating whether the string is a valid resource name
+    """
+    return re.fullmatch(r'(?=.{1,63}\Z)\w+(?:-\w+)*', name, flags=re.ASCII) is not None
