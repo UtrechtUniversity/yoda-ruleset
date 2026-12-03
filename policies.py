@@ -9,6 +9,7 @@ import re
 from typing import Any, Optional
 
 import genquery
+from tstrings import t
 import orjson
 import session_vars
 
@@ -753,6 +754,24 @@ def can_execcmd_vault_archive(ctx: rule.Context,
     return policy.succeed()
 
 
+def replica_has_checksum(ctx: rule.Context, path: str, resource: str) -> bool:
+    """Whether the good replica that was just written under this resource already has a checksum.
+
+    True when the client asked iRODS to register a checksum at close (DavRODS with
+    DavrodsChecksumOnWrite On, iput -k, ...): iRODS computes and registers it before
+    pep_resource_modified_post runs, so a delayed rule_verify_checksum would only read
+    the replica again.
+    """
+    coll_name, data_name = pathutil.chop(path)
+    for hier, checksum in genquery.Query(ctx, "DATA_RESC_HIER, DATA_CHECKSUM",
+                                         t("COLL_NAME = '{coll_name}' AND DATA_NAME = '{data_name}' "
+                                           "AND DATA_REPL_STATUS = '1'"),
+                                         output=genquery.AS_LIST):
+        if resource in hier.split(';') and checksum:
+            return True
+    return False
+
+
 @rule.make()
 def pep_resource_modified_post(ctx: rule.Context,
                                instance_name: str,
@@ -799,14 +818,20 @@ def pep_resource_modified_post(ctx: rule.Context,
 
     revisions.resource_modified_post_revision(ctx, instance_name, zone, path)
 
-    if config.enable_async_checksum:
-        # Base64 encode the path.
-        encoded_path = base64.b64encode(path.encode()).decode()
-        # Calculate and verify checksum of data object.
-        ctx.delayExec(
-            f"<PLUSET>{config.async_checksum_delay_time}s</PLUSET><INST_NAME>irods_rule_engine_plugin-irods_rule_language-instance</INST_NAME>",
-            f"rule_verify_checksum('{encoded_path}')",
-            "")
+    if (config.enable_async_checksum
+            and not is_portal_partial_upload(path, _ctx.map())
+            and not replica_has_checksum(ctx, path, instance_name)):
+        queue_checksum(ctx, path)
+
+
+def queue_checksum(ctx: rule.Context, path: str) -> None:
+    """Queue the delayed rule that calculates or verifies the checksum of a data object."""
+    # Base64 encode the path.
+    encoded_path = base64.b64encode(path.encode()).decode()
+    ctx.delayExec(
+        f"<PLUSET>{config.async_checksum_delay_time}s</PLUSET><INST_NAME>irods_rule_engine_plugin-irods_rule_language-instance</INST_NAME>",
+        f"rule_verify_checksum('{encoded_path}')",
+        "")
 
 
 @rule.make()
@@ -817,6 +842,12 @@ def py_acPostProcForObjRename(ctx: rule.Context, src: str, dst: str) -> None:
     if info.space is pathutil.Space.RESEARCH or info.group.startswith(constants.IIGRPPREFIX):
         if len(info.subpath) and info.group != pathutil.info(src).group:
             ctx.uuEnforceGroupAcl(dst)
+
+    # A chunked portal upload is complete: queue the checksum that was skipped for its pieces,
+    # unless the portal had iRODS register one when it closed the last piece.
+    if (config.enable_async_checksum and src.endswith(PORTAL_PART_SUFFIX) and dst == src[:-len(PORTAL_PART_SUFFIX)]
+            and data_object.exists(ctx, dst) and not data_object.checksum(ctx, dst)):
+        queue_checksum(ctx, dst)
 
 
 @rule.make(inputs=[0, 1, 2, 3, 4, 5, 6], outputs=[2])

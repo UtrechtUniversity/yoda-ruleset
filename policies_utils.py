@@ -152,6 +152,25 @@ def should_resource_be_replication_exempt(config: Config, resource: str) -> bool
     return False
 
 
+PORTAL_PART_SUFFIX = '.part'
+
+
+def is_portal_partial_upload(path: str, pep_map: dict) -> bool:
+    """Whether a write is one piece of a chunked portal upload that is still in progress.
+
+    The portal writes chunked uploads to <name>.part and renames the object to <name> after
+    the last piece (UPLOAD_PART_FILES). A checksum of the .part object is useless: the next
+    piece clears it, and a delayed rule for the .part path usually runs after the rename and
+    fails. py_acPostProcForObjRename queues the checksum for the final name instead.
+
+    :param path:    Logical path of the data object that was written
+    :param pep_map: Map of the resource plugin context of the PEP (contains the client's option)
+
+    :returns: True if the write is a piece of a portal upload to a .part object
+    """
+    return path.endswith(PORTAL_PART_SUFFIX) and pep_map.get('option') == 'yoda-portal'
+
+
 def format_client_description(option: str) -> str:
     """Format the client option string for logging.
 
