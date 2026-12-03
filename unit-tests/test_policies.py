@@ -4,6 +4,7 @@ __copyright__ = 'Copyright (c) 2023-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import sys
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -509,3 +510,28 @@ class PoliciesTest(TestCase):
         self.assertFalse(is_acl_modification_restricted_path("/tempZone/home/rods/x"))
         # Conservative: denied, because the path as given is in research space.
         self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a/../rods"))
+
+    def test_get_cond_input_keys(self):
+        # Stand-in for the condInput (keyValPair_t) structure passed to policy enforcement points.
+        def cond_input(*keys):
+            return SimpleNamespace(len=len(keys), key=list(keys), value=["v"] * len(keys))
+
+        self.assertEqual(get_cond_input_keys(cond_input()), [])
+        self.assertEqual(get_cond_input_keys(cond_input("forceFlag", "metadataIncluded")),
+                         ["forceFlag", "metadataIncluded"])
+
+    def test_get_included_metadata_acl_error(self):
+        # Regular data object operations are allowed.
+        self.assertIsNone(get_included_metadata_acl_error([]))
+        self.assertIsNone(get_included_metadata_acl_error(["forceFlag", "destRescName", "dataSize"]))
+
+        # Operations that include metadata or ACLs ("iput --metadata" / "iput --acl") are not.
+        self.assertEqual(get_included_metadata_acl_error(["metadataIncluded"]),
+                         'Including metadata in data object operations is not allowed')
+        self.assertEqual(get_included_metadata_acl_error(["forceFlag", "aclIncluded"]),
+                         'Including ACLs in data object operations is not allowed')
+        self.assertEqual(get_included_metadata_acl_error(["aclIncluded", "metadataIncluded"]),
+                         'Including metadata and ACLs in data object operations is not allowed')
+
+        # Keywords are case sensitive in iRODS, so other spellings are not recognized by the server either.
+        self.assertIsNone(get_included_metadata_acl_error(["MetadataIncluded", "aclincluded"]))

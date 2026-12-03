@@ -614,3 +614,42 @@ def is_acl_modification_restricted_path(path: str) -> bool:
 
     return any(pathutil.info(p).space in restricted_spaces
                for p in (path, normalized_path))
+
+
+# Keywords in the condInput of data object operations (e.g. put, create, open, copy, replicate)
+# that make the iRODS server apply metadata or ACLs to the data object when the replica is
+# finalized (e.g. "iput --metadata" and "iput --acl"). See lib/core/include/irods/rodsKeyWdDef.h.
+INCLUDED_METADATA_ACL_KEYWORDS = {'metadataIncluded': 'metadata',
+                                  'aclIncluded':      'ACLs'}
+
+
+def get_cond_input_keys(cond_input: object) -> List[str]:
+    """Get the keywords of a condInput (keyValPair_t) structure of an API request.
+
+    :param cond_input: condInput structure, as passed to a policy enforcement point
+
+    :returns: List of keywords in the condInput
+    """
+    return [str(cond_input.key[i]) for i in range(cond_input.len)]
+
+
+def get_included_metadata_acl_error(cond_input_keys: List[str]) -> Optional[str]:
+    """Check whether a data object operation includes metadata or ACLs to apply to the data object.
+
+    The iRODS server applies metadata and ACLs that are included in a data object operation
+    (e.g. "iput --metadata" and "iput --acl") when the replica is finalized. It does so by calling
+    the atomic metadata operations API and the access control API internally, which does not
+    trigger the policy enforcement points of these APIs. As a result, these modifications would
+    bypass the Yoda metadata policies (e.g. for folder status and scheduling metadata) and ACL
+    policies (e.g. no ACL changes by regular users in research space). Yoda does not use this
+    feature, so such operations are not allowed for regular users.
+
+    :param cond_input_keys: Keywords in the condInput of the data object operation
+
+    :returns: Reason why the operation is not allowed, or None if it does not include metadata or ACLs
+    """
+    included = [what for keyword, what in INCLUDED_METADATA_ACL_KEYWORDS.items() if keyword in cond_input_keys]
+    if included:
+        return f'Including {" and ".join(included)} in data object operations is not allowed'
+
+    return None

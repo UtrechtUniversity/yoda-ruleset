@@ -256,6 +256,31 @@ def py_acPostProcForCopy(ctx: rule.Context) -> policy.Succeed | policy.Fail:
 #     return can_coll_delete(ctx, user.user_and_zone(ctx),
 #                            str(rm_coll_inp.collName))
 
+# Metadata and ACLs included in data object operations {{{
+
+def can_include_metadata_acl(ctx: rule.Context, *cond_inputs: object) -> policy.Succeed | policy.Fail:
+    """Check whether a data object operation may include metadata or ACLs (e.g. "iput --metadata").
+
+    The iRODS server applies included metadata and ACLs internally, without triggering the
+    policy enforcement points of the metadata and ACL APIs, so this would bypass the Yoda
+    metadata and ACL policies. See get_included_metadata_acl_error.
+
+    :param ctx:         Combined type of a callback and rei struct
+    :param cond_inputs: condInput structures of the data object operation
+
+    :returns: Policy result indicating whether the operation is allowed
+    """
+    for cond_input in cond_inputs:
+        error = get_included_metadata_acl_error(get_cond_input_keys(cond_input))
+        # Only look up the user type if needed, since this is also called for every open.
+        if error is not None and not user.is_rodsadmin(ctx):
+            return policy.fail(error)
+
+    return policy.succeed()
+
+# }}}
+
+
 @policy.require()
 def pep_api_data_obj_put_pre(ctx, instance_name, rs_comm, data_obj_inp, data_obj_inp_bbuf, portal_opr_out):
     # Matches data object creation/overwrite via iput.
@@ -265,6 +290,11 @@ def pep_api_data_obj_put_pre(ctx, instance_name, rs_comm, data_obj_inp, data_obj
     for i in range(cond_input.len):
         if str(cond_input.key[i]) == 'filePath':
             return policy.fail('Physical path specification is not allowed for put operations')
+
+    # Prevent bypassing the metadata and ACL policies with "iput --metadata" / "iput --acl".
+    x = can_include_metadata_acl(ctx, cond_input)
+    if not x:
+        return x
 
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_inp.objPath))
@@ -282,6 +312,13 @@ def pep_api_data_obj_create_pre(ctx: rule.Context,
     # nice as to set the "PUT_OPR" flag, and thereby bypasses the static PUT postproc above.
     # Note that this should only be needed for create actions, not open in general:
     # for overwriting there is still a PRE static PEP that applies - acPreprocForDataObjOpen.
+
+    # Prevent bypassing the metadata and ACL policies with included metadata / ACLs, which
+    # are applied when the data object is closed.
+    x = can_include_metadata_acl(ctx, data_obj_inp.condInput)
+    if not x:
+        return x
+
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_inp.objPath))
 
@@ -295,6 +332,12 @@ def pep_api_data_obj_create_and_stat_pre(ctx: rule.Context,
     log.debug(ctx, 'pep_api_data_obj_create_and_stat_pre')
 
     # Not triggered by any of our clients currently, but needed for completeness.
+
+    # Prevent bypassing the metadata and ACL policies with included metadata / ACLs.
+    x = can_include_metadata_acl(ctx, data_obj_inp.condInput)
+    if not x:
+        return x
+
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_inp.objPath))
 
@@ -308,8 +351,120 @@ def pep_api_data_obj_copy_pre(ctx, instance_name, rs_comm, data_obj_copy_inp, tr
         if str(cond_input.key[i]) == 'filePath':
             return policy.fail('Physical path specification is not allowed for put operations')
 
+    # Prevent bypassing the metadata and ACL policies with included metadata / ACLs.
+    # Check the source as well, since the server may finalize both replicas.
+    x = can_include_metadata_acl(ctx, data_obj_copy_inp.srcDataObjInp.condInput, cond_input)
+    if not x:
+        return x
+
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_copy_inp.destDataObjInp.objPath))
+
+
+# The following PEPs only prevent bypassing the metadata and ACL policies with metadata / ACLs
+# included in data object operations, which the server applies when the replica is finalized.
+# Other policies for these operations are enforced elsewhere (e.g. acPreprocForDataObjOpen).
+
+@policy.require()
+def pep_api_data_obj_open_pre(ctx: rule.Context,
+                              instance_name: str,
+                              rs_comm: object,
+                              data_obj_inp: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_open_and_stat_pre(ctx: rule.Context,
+                                       instance_name: str,
+                                       rs_comm: object,
+                                       data_obj_inp: object,
+                                       open_stat: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_replica_open_pre(ctx: rule.Context,
+                             instance_name: str,
+                             rs_comm: object,
+                             data_obj_inp: object,
+                             json_output: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_repl_pre(ctx: rule.Context,
+                              instance_name: str,
+                              rs_comm: object,
+                              data_obj_inp: object,
+                              trans_stat: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_phymv_pre(ctx: rule.Context,
+                               instance_name: str,
+                               rs_comm: object,
+                               data_obj_inp: object,
+                               trans_stat: object) -> policy.Succeed | policy.Fail:
+    # Physical move is implemented using replication.
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_bulk_data_obj_put_pre(ctx: rule.Context,
+                                  instance_name: str,
+                                  rs_comm: object,
+                                  bulk_opr_inp: object,
+                                  bulk_opr_inp_bbuf: object) -> policy.Succeed | policy.Fail:
+    # Bulk upload (e.g. "iput -b") uses the condInput of the bulk request for internal put
+    # operations of the individual data objects, which do not trigger the put PEP.
+    return can_include_metadata_acl(ctx, bulk_opr_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_rsync_pre(ctx: rule.Context,
+                               instance_name: str,
+                               rs_comm: object,
+                               data_obj_inp: object,
+                               out_param_array: object) -> policy.Succeed | policy.Fail:
+    # Server-side synchronization (e.g. "irsync i:src i:dest") uses the condInput of the request
+    # for an internal copy operation, which does not trigger the copy PEP.
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_get_pre(ctx: rule.Context,
+                             instance_name: str,
+                             rs_comm: object,
+                             data_obj_inp: object,
+                             portal_opr_out: object,
+                             data_obj_out_bbuf: object) -> policy.Succeed | policy.Fail:
+    # Download (e.g. "iget") opens the replica with the condInput of the request using an internal
+    # open operation, which does not trigger the open PEP. The server also applies included
+    # metadata and ACLs when a replica that was opened for reading is closed.
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_coll_repl_pre(ctx: rule.Context,
+                          instance_name: str,
+                          rs_comm: object,
+                          coll_repl_inp: object,
+                          coll_opr_stat: object) -> policy.Succeed | policy.Fail:
+    # Collection replication (e.g. "irepl -r") uses the condInput of the request for internal
+    # replicate operations of the individual data objects, which do not trigger the replicate PEP.
+    return can_include_metadata_acl(ctx, coll_repl_inp.condInput)
+
+
+@policy.require()
+def pep_api_struct_file_bundle_pre(ctx: rule.Context,
+                                   instance_name: str,
+                                   rs_comm: object,
+                                   struct_file_bundle_inp: object) -> policy.Succeed | policy.Fail:
+    # Creating a bundle (e.g. "ibun -c") uses the condInput of the request for an internal
+    # create / open operation of the bundle data object, which does not trigger the create / open PEPs.
+    return can_include_metadata_acl(ctx, struct_file_bundle_inp.condInput)
+
 
 # Disabled: caught by acPreProcForObjRename
 # @policy.require()
