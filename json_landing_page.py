@@ -4,7 +4,6 @@ __copyright__ = 'Copyright (c) 2019-2025, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import json
-import os
 from datetime import datetime
 
 from dateutil import parser
@@ -462,8 +461,8 @@ def json_landing_page_create_json_landing_page(ctx: rule.Context,
 
     # Determine license icon.
     license_icon_exists = False
-    license_icon_file = f"/var/www/landingpages/static/img/licenses/{license}.svg"
-    if os.path.exists(license_icon_file):
+    license_icon = ""
+    if license in config.licenses_with_available_icons:
         license_icon_exists = True
         license_icon = f"/static/img/licenses/{license}.svg"
     else:

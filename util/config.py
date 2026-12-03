@@ -60,6 +60,7 @@ class Config:
                 "landingpage_publisher": None,
                 "landingpage_contact_name": None,
                 "landingpage_contact_url": None,
+                "licenses_with_available_icons": None,
                 "eus_api_fqdn": None,
                 "eus_api_port": None,
                 "eus_api_secret": None,
