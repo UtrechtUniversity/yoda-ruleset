@@ -9,7 +9,7 @@ from unittest import TestCase
 
 sys.path.append('../util')
 
-from yoda_names import _is_internal_user, is_email_username, is_valid_category, is_valid_expiration_date, is_valid_group_description, is_valid_groupname, is_valid_schema_id, is_valid_subcategory
+from yoda_names import _is_internal_user, is_email_username, is_valid_category, is_valid_expiration_date, is_valid_group_description, is_valid_groupname, is_valid_resource_name, is_valid_schema_id, is_valid_subcategory
 
 
 class UtilYodaNamesTest(TestCase):
@@ -123,3 +123,29 @@ class UtilYodaNamesTest(TestCase):
         self.assertEqual(is_valid_group_description("trailing newline\n"), False)
         self.assertEqual(is_valid_group_description("tab\tcharacter"), False)
         self.assertEqual(is_valid_group_description("non-ascii caf\u00e9"), False)
+
+    def test_is_valid_resource_name(self):
+        self.assertTrue(is_valid_resource_name("irodsResc"))
+        self.assertTrue(is_valid_resource_name("demoResc"))
+        self.assertTrue(is_valid_resource_name("a"))
+        self.assertTrue(is_valid_resource_name("resc_1"))
+        self.assertTrue(is_valid_resource_name("replication-resc-2"))
+        self.assertTrue(is_valid_resource_name("a" * 63))
+        self.assertFalse(is_valid_resource_name(""))
+        self.assertFalse(is_valid_resource_name("a" * 64))
+        # Dashes must be non-consecutive and not at the start or end.
+        self.assertFalse(is_valid_resource_name("-resc"))
+        self.assertFalse(is_valid_resource_name("resc-"))
+        self.assertFalse(is_valid_resource_name("resc--1"))
+        # Separators and other special characters are not allowed.
+        self.assertFalse(is_valid_resource_name("resc,other"))
+        self.assertFalse(is_valid_resource_name("resc++++destRescName=other"))
+        self.assertFalse(is_valid_resource_name("resc=x"))
+        self.assertFalse(is_valid_resource_name("resc;x"))
+        self.assertFalse(is_valid_resource_name("parent;child"))
+        self.assertFalse(is_valid_resource_name("res c"))
+        self.assertFalse(is_valid_resource_name("resc\n"))
+        self.assertFalse(is_valid_resource_name("resc.1"))
+        # Only ASCII word characters are allowed.
+        self.assertFalse(is_valid_resource_name("r\u00e9sc"))
+        self.assertFalse(is_valid_resource_name("resc\u0661"))

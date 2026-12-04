@@ -4,6 +4,7 @@ __copyright__ = 'Copyright (c) 2019-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import math
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -205,3 +206,37 @@ def split_string_list_by_total_length(string_list: List[str], max_length: int, a
     end_of_sublist(current_sublist, current_length, output)
 
     return output
+
+
+def sql_like_match(pattern: str, text: str) -> bool:
+    """Check whether a text matches an SQL LIKE pattern, as used by the iRODS catalog.
+
+    '%' matches any sequence of characters, '_' matches a single character and
+    a backslash escapes the next character (the default escape character of
+    PostgreSQL and MySQL/MariaDB). Matching is case sensitive.
+
+    :param pattern: SQL LIKE pattern
+    :param text:    Text to match against the pattern
+
+    :returns: Boolean indicating whether the text matches the pattern
+    """
+    regex = ''
+    escaped = False
+    for c in pattern:
+        if escaped:
+            regex += re.escape(c)
+            escaped = False
+        elif c == '\\':
+            escaped = True
+        elif c == '%':
+            regex += '.*'
+        elif c == '_':
+            regex += '.'
+        else:
+            regex += re.escape(c)
+
+    if escaped:
+        # Trailing escape character: treat it as a literal backslash.
+        regex += re.escape('\\')
+
+    return re.fullmatch(regex, text, flags=re.DOTALL) is not None
