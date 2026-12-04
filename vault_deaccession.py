@@ -406,6 +406,21 @@ def process_deaccession_status_transition(ctx: rule.Context, actor: str, coll: s
         log.write(ctx, "process_deaccession_status_transition: Insufficient permissions - status transitions can only be performed by rods.")
         return
 
+    # This runs as rods on behalf of the actor, so also check the permissions of the actor.
+    state = constants.vault_deaccession_state
+    category = groups.group_category(ctx, coll.split('/')[3])
+    is_datamanager = groups.user_is_datamanager(ctx, category, actor)
+    is_admin = admin.is_admin(ctx, actor.split('#')[0])
+    allowed = {
+        state.DEACCESSION_REQUESTED.value: is_datamanager,             # request: datamanager
+        state.DEACCESSION_APPROVED.value:  is_admin,                   # approve: admin
+        state.DEACCESSION_COMPLETE.value:  is_admin,                   # complete: admin (system runs as rods)
+        state.ACTIVE.value:                is_datamanager or is_admin,  # cancel/deny: datamanager or admin
+    }.get(new_status, False)
+    if not allowed:
+        log.write(ctx, f"process_deaccession_status_transition: Actor '{actor}' not authorized for transition of {coll} to {new_status}.")
+        return
+
     # Check current status in case transition already happened
     current_status = vault_deaccession_status(ctx, coll)
     if new_status == current_status:
