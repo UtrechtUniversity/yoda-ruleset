@@ -6,6 +6,7 @@ from __future__ import annotations
 __copyright__ = 'Copyright (c) 2019-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
+import posixpath
 import re
 from collections import namedtuple
 from enum import Enum
@@ -144,3 +145,16 @@ def is_archived_datapackage_path(path: str) -> bool:
     :returns: True if path refers to top-level collection of data package. Else False.
     """
     return bool(re.match(r"^/[^/]+/home/vault-[^/]+/[^/]+\[\d+\]$", path))
+
+
+def is_canonical_logical_path(path: str) -> bool:
+    """Check whether a logical path is in canonical form.
+
+    A logical path is canonical if it is absolute and does not contain duplicate
+    slashes, a trailing slash or '.'/'..' components.
+
+    :param path: Logical path to check
+
+    :returns: Boolean indicating whether the path is in canonical form
+    """
+    return path.startswith('/') and posixpath.normpath(re.sub('/+', '/', path)) == path

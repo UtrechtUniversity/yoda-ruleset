@@ -8,7 +8,7 @@ from unittest import TestCase
 
 sys.path.append('../util')
 
-from pathutil import basename, chop, chopext, dirname, info, is_archived_datapackage_path, relpath, Space
+from pathutil import basename, chop, chopext, dirname, info, is_archived_datapackage_path, is_canonical_logical_path, relpath, Space
 
 
 class UtilPathutilTest(TestCase):
@@ -143,3 +143,16 @@ class UtilPathutilTest(TestCase):
         self.assertEqual(relpath("/foo/bar", "/foo/bar"), ".")
         self.assertEqual(relpath("/foo/bar/bat", "/foo/bar"), "bat")
         self.assertEqual(relpath("/foo/bar/bat/ball", "/foo/bar"), "bat/ball")
+
+    def test_is_canonical_logical_path(self):
+        self.assertTrue(is_canonical_logical_path("/"))
+        self.assertTrue(is_canonical_logical_path("/tempZone/home/research-a"))
+        self.assertTrue(is_canonical_logical_path("/tempZone/home/research-a/x/y.txt"))
+        self.assertTrue(is_canonical_logical_path("/tempZone/home/research-a/x..y"))
+        self.assertFalse(is_canonical_logical_path(""))
+        self.assertFalse(is_canonical_logical_path("tempZone/home/research-a"))
+        self.assertFalse(is_canonical_logical_path("/tempZone/home/research-a/"))
+        self.assertFalse(is_canonical_logical_path("//tempZone/home/research-a"))
+        self.assertFalse(is_canonical_logical_path("/tempZone/home//research-a/x.txt"))
+        self.assertFalse(is_canonical_logical_path("/tempZone/home/./research-a"))
+        self.assertFalse(is_canonical_logical_path("/tempZone/home/rods/../research-a"))

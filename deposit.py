@@ -61,19 +61,12 @@ def api_deposit_copy_data_package(ctx: rule.Context, reference: str, deposit_gro
     _, _, group_name, _ = pathutil.info(coll_target)
 
     # Check if user has READ ACCESS to specific vault package in collection coll_data_package.
-    user_full_name = user.full_name(ctx)
-    category = groups.group_category(ctx, group_name)
-    is_datamanager = groups.user_is_datamanager(ctx, category, user.full_name(ctx))
-
-    if not is_datamanager:
-        # Check if research group has access by checking of research-group exists for this user.
-        research_group_access = collection.exists(ctx, coll_data_package)
-
-        if not research_group_access:
-            return api.Error('NoPermissions', 'Insufficient rights to perform this action')
+    if not collection.exists(ctx, coll_data_package):
+        return api.Error('NoPermissions', 'Insufficient permissions to perform this action')
 
     # Check if user has write access to research folder.
     # Only normal user has write access.
+    user_full_name = user.full_name(ctx)
     if groups.user_role(ctx, user_full_name, group_name) not in ['normal', 'manager']:
         return api.Error('NoWriteAccessTargetCollection', 'Not permitted to write in selected folder')
 

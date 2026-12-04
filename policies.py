@@ -12,9 +12,12 @@ import genquery
 import orjson
 import session_vars
 
+import admin
 import datarequest
 import datarequest_permission_utils
 import folder
+import groups
+import meta_form
 import policies_datapackage_status
 import policies_datarequest_status
 import policies_deaccession_status
@@ -23,6 +26,9 @@ import policies_intake
 import replication
 import revisions
 import vault
+import vault_archive_policy_utils
+import vault_deaccession_policy_utils
+import vault_utils
 from policies_utils import *
 from util import *
 
@@ -252,6 +258,31 @@ def py_acPostProcForCopy(ctx: rule.Context) -> policy.Succeed | policy.Fail:
 #     return can_coll_delete(ctx, user.user_and_zone(ctx),
 #                            str(rm_coll_inp.collName))
 
+# Metadata and ACLs included in data object operations {{{
+
+def can_include_metadata_acl(ctx: rule.Context, *cond_inputs: object) -> policy.Succeed | policy.Fail:
+    """Check whether a data object operation may include metadata or ACLs (e.g. "iput --metadata").
+
+    The iRODS server applies included metadata and ACLs internally, without triggering the
+    policy enforcement points of the metadata and ACL APIs, so this would bypass the Yoda
+    metadata and ACL policies. See get_included_metadata_acl_error.
+
+    :param ctx:         Combined type of a callback and rei struct
+    :param cond_inputs: condInput structures of the data object operation
+
+    :returns: Policy result indicating whether the operation is allowed
+    """
+    for cond_input in cond_inputs:
+        error = get_included_metadata_acl_error(get_cond_input_keys(cond_input))
+        # Only look up the user type if needed, since this is also called for every open.
+        if error is not None and not user.is_rodsadmin(ctx):
+            return policy.fail(error)
+
+    return policy.succeed()
+
+# }}}
+
+
 @policy.require()
 def pep_api_data_obj_put_pre(ctx, instance_name, rs_comm, data_obj_inp, data_obj_inp_bbuf, portal_opr_out):
     # Matches data object creation/overwrite via iput.
@@ -261,6 +292,11 @@ def pep_api_data_obj_put_pre(ctx, instance_name, rs_comm, data_obj_inp, data_obj
     for i in range(cond_input.len):
         if str(cond_input.key[i]) == 'filePath':
             return policy.fail('Physical path specification is not allowed for put operations')
+
+    # Prevent bypassing the metadata and ACL policies with "iput --metadata" / "iput --acl".
+    x = can_include_metadata_acl(ctx, cond_input)
+    if not x:
+        return x
 
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_inp.objPath))
@@ -278,6 +314,13 @@ def pep_api_data_obj_create_pre(ctx: rule.Context,
     # nice as to set the "PUT_OPR" flag, and thereby bypasses the static PUT postproc above.
     # Note that this should only be needed for create actions, not open in general:
     # for overwriting there is still a PRE static PEP that applies - acPreprocForDataObjOpen.
+
+    # Prevent bypassing the metadata and ACL policies with included metadata / ACLs, which
+    # are applied when the data object is closed.
+    x = can_include_metadata_acl(ctx, data_obj_inp.condInput)
+    if not x:
+        return x
+
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_inp.objPath))
 
@@ -291,6 +334,12 @@ def pep_api_data_obj_create_and_stat_pre(ctx: rule.Context,
     log.debug(ctx, 'pep_api_data_obj_create_and_stat_pre')
 
     # Not triggered by any of our clients currently, but needed for completeness.
+
+    # Prevent bypassing the metadata and ACL policies with included metadata / ACLs.
+    x = can_include_metadata_acl(ctx, data_obj_inp.condInput)
+    if not x:
+        return x
+
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_inp.objPath))
 
@@ -304,8 +353,110 @@ def pep_api_data_obj_copy_pre(ctx, instance_name, rs_comm, data_obj_copy_inp, tr
         if str(cond_input.key[i]) == 'filePath':
             return policy.fail('Physical path specification is not allowed for put operations')
 
+    # Prevent bypassing the metadata and ACL policies with included metadata / ACLs.
+    # Check the source as well, since the server may finalize both replicas.
+    x = can_include_metadata_acl(ctx, data_obj_copy_inp.srcDataObjInp.condInput, cond_input)
+    if not x:
+        return x
+
     return can_data_create(ctx, user.user_and_zone(ctx),
                            str(data_obj_copy_inp.destDataObjInp.objPath))
+
+
+# The following PEPs only prevent bypassing the metadata and ACL policies with metadata / ACLs
+# included in data object operations, which the server applies when the replica is finalized.
+# Other policies for these operations are enforced elsewhere (e.g. acPreprocForDataObjOpen).
+
+@policy.require()
+def pep_api_data_obj_open_pre(ctx: rule.Context,
+                              instance_name: str,
+                              rs_comm: object,
+                              data_obj_inp: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_open_and_stat_pre(ctx: rule.Context,
+                                       instance_name: str,
+                                       rs_comm: object,
+                                       data_obj_inp: object,
+                                       open_stat: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_replica_open_pre(ctx: rule.Context,
+                             instance_name: str,
+                             rs_comm: object,
+                             data_obj_inp: object,
+                             json_output: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_repl_pre(ctx: rule.Context,
+                              instance_name: str,
+                              rs_comm: object,
+                              data_obj_inp: object,
+                              trans_stat: object) -> policy.Succeed | policy.Fail:
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_phymv_pre(ctx: rule.Context,
+                               instance_name: str,
+                               rs_comm: object,
+                               data_obj_inp: object,
+                               trans_stat: object) -> policy.Succeed | policy.Fail:
+    # Physical move is implemented using replication.
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_bulk_data_obj_put_pre(ctx: rule.Context,
+                                  instance_name: str,
+                                  rs_comm: object,
+                                  bulk_opr_inp: object,
+                                  bulk_opr_inp_bbuf: object) -> policy.Succeed | policy.Fail:
+    # Bulk upload (e.g. "iput -b") uses the condInput of the bulk request for internal put
+    # operations of the individual data objects, which do not trigger the put PEP.
+    return can_include_metadata_acl(ctx, bulk_opr_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_rsync_pre(ctx: rule.Context,
+                               instance_name: str,
+                               rs_comm: object,
+                               data_obj_inp: object,
+                               out_param_array: object) -> policy.Succeed | policy.Fail:
+    # Server-side synchronization (e.g. "irsync i:src i:dest") uses the condInput of the request
+    # for an internal copy operation, which does not trigger the copy PEP.
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_data_obj_get_pre(ctx: rule.Context,
+                             instance_name: str,
+                             rs_comm: object,
+                             data_obj_inp: object,
+                             portal_opr_out: object,
+                             data_obj_out_bbuf: object) -> policy.Succeed | policy.Fail:
+    # Download (e.g. "iget") opens the replica with the condInput of the request using an internal
+    # open operation, which does not trigger the open PEP. The server also applies included
+    # metadata and ACLs when a replica that was opened for reading is closed.
+    return can_include_metadata_acl(ctx, data_obj_inp.condInput)
+
+
+@policy.require()
+def pep_api_coll_repl_pre(ctx: rule.Context,
+                          instance_name: str,
+                          rs_comm: object,
+                          coll_repl_inp: object,
+                          coll_opr_stat: object) -> policy.Succeed | policy.Fail:
+    # Collection replication (e.g. "irepl -r") uses the condInput of the request for internal
+    # replicate operations of the individual data objects, which do not trigger the replicate PEP.
+    return can_include_metadata_acl(ctx, coll_repl_inp.condInput)
+
 
 # Disabled: caught by acPreProcForObjRename
 # @policy.require()
@@ -349,6 +500,17 @@ def pep_api_data_obj_truncate_pre(ctx: rule.Context,
                           str(data_obj_truncate_inp.objPath))
 
 
+@policy.require()
+def pep_api_replica_truncate_pre(ctx: rule.Context,
+                                 instance_name: str,
+                                 rs_comm: object,
+                                 data_obj_inp: object,
+                                 json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_replica_truncate_pre')
+    return can_data_write(ctx, user.user_and_zone(ctx),
+                          str(data_obj_inp.objPath))
+
+
 # Disabled: caught by acDataDeletePolicy
 # @policy.require()
 # def pep_api_data_obj_unlink_pre(ctx, instance_name, rs_comm, data_obj_unlink_inp):
@@ -366,33 +528,50 @@ def pep_api_data_obj_truncate_pre(ctx: rule.Context,
 #     return can_meta_modify(ctx, actor, AvuOpr(mod_avumetadata_inp))
 
 
-# Policy for most AVU changes
-@policy.require()
-def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
-                                     option: str,
-                                     obj_type: str,
-                                     obj_name: str,
-                                     attr: str,
-                                     value: str,
-                                     unit: str) -> policy.Succeed | policy.Fail:
-    actor = user.user_and_zone(ctx)
+def can_meta_modify(ctx: rule.Context,
+                    actor: str,
+                    option: str,
+                    obj_type: str,
+                    obj_name: str,
+                    attr: str,
+                    value: str,
+                    unit: str) -> policy.Succeed | policy.Fail:
+    """Check whether a metadata modification is allowed.
 
-    if obj_type not in ['-d', '-C']:
-        # Metadata policies below only apply to collections.
-        return policy.succeed()
+    This policy applies both to regular metadata modifications (e.g. imeta add/set/rm)
+    and to modifications using the atomic metadata operations API.
 
-    space = pathutil.info(obj_name).space
+    :param ctx:      Combined type of a callback and rei struct
+    :param actor:    User performing the modification
+    :param option:   Metadata operation (add, set, rm, rmw, ...)
+    :param obj_type: Type of the entity, as used by imeta (-d, -C, -R, -u)
+    :param obj_name: Name of the entity (logical path for data objects and collections)
+    :param attr:     Attribute name of the AVU
+    :param value:    Value of the AVU
+    :param unit:     Unit of the AVU
 
-    if space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT] and attr == constants.IISTATUSATTRNAME:
+    :returns: Policy result indicating whether the modification is allowed
+    """
+    category = get_metadata_policy_category(obj_type, obj_name, attr, unit)
+
+    if category is MetadataPolicyCategory.FOLDER_STATUS:
         # Research or deposit folder status change. Validate.
-        if unit != '':
-            return policy.fail('Invalid status attribute')
-        if option not in ['set', 'rm', 'rmw']:
-            # "add" has no meaning on the status attribute, as there must
-            # always be either 0 or 1 instance of this attr.
-            return policy.fail('Only "set" and "rm" operations allowed on folder status attribute')
+        error = get_folder_status_modification_error(option, unit)
+        if error is not None:
+            return policy.fail(error)
 
         if option in ['rm', 'rmw']:
+            # A removal is handled as a transition to FOLDER (no status), which is validated
+            # against the current status. Only allow it if it actually removes the current
+            # status. Otherwise, the pre-transition actions (e.g. unlocking the folder) would be
+            # performed while the catalog removes nothing and the folder keeps its status.
+            # This matters in particular for the atomic metadata operations API, which silently
+            # succeeds when removing a non-existent AVU. See get_folder_status_removal_error.
+            current_status = folder.get_status(ctx, obj_name).value
+            error = get_folder_status_removal_error(option, value, current_status)
+            if error is not None:
+                return policy.fail(error)
+
             option, value = 'set', ''
 
         x = policies_folder_status.can_set_folder_status_attr(ctx, actor, obj_name, value)
@@ -401,19 +580,26 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
 
         return policies_folder_status.pre_status_transition(ctx, obj_name, x[0], x[1])
 
-    elif (space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]
-          and attr in [constants.UUORGMETADATAPREFIX + "revision_scheduled",
-                       constants.UUORGMETADATAPREFIX + "replication_scheduled"]):
+    elif category is MetadataPolicyCategory.SCHEDULED_ORG_METADATA:
         # Research or deposit organizational metadata.
         if user.is_rodsadmin(ctx, actor):
             return policy.succeed()
 
-        if option in ['add']:
-            return policy.succeed()
-        else:
+        if not is_scheduled_org_metadata_option_allowed(option):
             return policy.fail('Only "add" operations allowed on attribute')
 
-    elif space is pathutil.Space.VAULT and attr == constants.IIVAULTSTATUSATTRNAME:
+        # The batch replication and revision jobs process these AVUs with rodsadmin
+        # privileges and trust their values. Only allow values in exactly the format that
+        # the ruleset itself uses, so that a user cannot block the jobs with a value that
+        # cannot be parsed, or inject replication options. See
+        # get_scheduled_org_metadata_value_error.
+        error = get_scheduled_org_metadata_value_error(attr, value)
+        if error is not None:
+            return policy.fail(error)
+
+        return policy.succeed()
+
+    elif category is MetadataPolicyCategory.VAULT_STATUS:
         if not user.is_rodsadmin(ctx, actor):
             return policy.fail('No permission to change vault status')
 
@@ -423,7 +609,7 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
 
         return policies_datapackage_status.pre_status_transition(ctx, obj_name, x[0], x[1])
 
-    elif obj_type == '-C' and space is pathutil.Space.RESEARCH and unit.startswith(constants.UUUSERMETADATAROOT + '_'):
+    elif category is MetadataPolicyCategory.RESEARCH_USER_METADATA:
         # Research package metadata, set when saving the metadata form.
         # Allow if object is not locked.
 
@@ -432,7 +618,7 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
         else:
             return policy.fail('Folder is locked')
 
-    elif space is pathutil.Space.DATAREQUEST and attr == datarequest.DATAREQUESTSTATUSATTRNAME:
+    elif category is MetadataPolicyCategory.DATAREQUEST_STATUS:
         # Check if user is permitted to change the status
         if not user.is_rodsadmin(ctx, actor):
             return policy.fail('No permission to change datarequest status')
@@ -444,6 +630,61 @@ def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
         # Allow metadata operations in general if they do not affect reserved
         # attributes.
         return policy.succeed()
+
+
+# Policy for most AVU changes
+@policy.require()
+def py_acPreProcForModifyAVUMetadata(ctx: rule.Context,
+                                     option: str,
+                                     obj_type: str,
+                                     obj_name: str,
+                                     attr: str,
+                                     value: str,
+                                     unit: str) -> policy.Succeed | policy.Fail:
+    return can_meta_modify(ctx, user.user_and_zone(ctx), option, obj_type, obj_name, attr, value, unit)
+
+
+# Policy for AVU changes using the atomic metadata operations API
+@policy.require()
+def pep_api_atomic_apply_metadata_operations_pre(ctx: rule.Context,
+                                                 instance_name: str,
+                                                 rs_comm: object,
+                                                 json_input: object,
+                                                 json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_atomic_apply_metadata_operations_pre')
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    request = get_atomic_metadata_operations(raw_input)
+    if request is None:
+        # Deny requests we cannot inspect, rather than letting them through unchecked.
+        return policy.fail('Could not parse atomic metadata operations input')
+
+    if request.obj_type in ['-d', '-C'] and not pathutil.is_canonical_logical_path(request.obj_name):
+        # The policy checks are based on the logical path, so non-canonical spellings
+        # of a path could be used to bypass them.
+        return policy.fail(f'Atomic metadata operations not allowed for non-canonical path <{request.obj_name}>')
+
+    # Checking a folder status change also performs the pre-transition actions (e.g. unlocking
+    # the folder), which are committed immediately. Since the operations are checked one by one,
+    # a folder status change must be the only operation in the request. Otherwise its actions
+    # could take place while the request is denied because of a later operation.
+    # See get_atomic_folder_status_operations_error.
+    error = get_atomic_folder_status_operations_error(request)
+    if error is not None:
+        return policy.fail(error)
+
+    # Apply the same policy as for regular metadata modifications to each operation.
+    actor = user.user_and_zone(ctx)
+    for option, attr, value, unit in request.operations:
+        x = can_meta_modify(ctx, actor, option, request.obj_type, request.obj_name, attr, value, unit)
+        if not x:
+            return x
+
+    return policy.succeed()
 
 
 # imeta mod
@@ -491,18 +732,28 @@ def py_acPreProcForModifyAVUMetadata_cp(ctx: rule.Context, option: str, t_src: s
     return policy.succeed()
 
 
-# This PEP is called after an AVU is added (option = 'add'), set (option =
-# 'set') or removed (option = 'rm') in the research area or the vault. Post
-# conditions defined in folder.py and iiVaultTransitions.r
-# are called here.
-@rule.make()
-def py_acPostProcForModifyAVUMetadata(ctx: rule.Context,
-                                      option: str,
-                                      obj_type: str,
-                                      obj_name: str,
-                                      attr: str,
-                                      value: str,
-                                      unit: str) -> None:
+def post_meta_modify(ctx: rule.Context,
+                     option: str,
+                     obj_type: str,
+                     obj_name: str,
+                     attr: str,
+                     value: str,
+                     unit: str) -> None:
+    """Perform post conditions after a metadata modification.
+
+    This is called after an AVU is added (option = 'add'), set (option = 'set')
+    or removed (option = 'rm') in the research area or the vault, both for regular
+    metadata modifications and for modifications using the atomic metadata operations
+    API. Post conditions defined in folder.py and iiVaultTransitions.r are called here.
+
+    :param ctx:      Combined type of a callback and rei struct
+    :param option:   Metadata operation (add, set, rm, rmw, ...)
+    :param obj_type: Type of the entity, as used by imeta (-d, -C, -R, -u)
+    :param obj_name: Name of the entity (logical path for data objects and collections)
+    :param attr:     Attribute name of the AVU
+    :param value:    Value of the AVU
+    :param unit:     Unit of the AVU
+    """
     info = pathutil.info(obj_name)
 
     if attr == constants.IISTATUSATTRNAME and info.space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]:
@@ -519,6 +770,56 @@ def py_acPostProcForModifyAVUMetadata(ctx: rule.Context,
     # Send emails after datarequest status transition if appropriate
     elif attr == datarequest.DATAREQUESTSTATUSATTRNAME and info.space is pathutil.Space.DATAREQUEST:
         policies_datarequest_status.post_status_transition(ctx, obj_name, value)
+
+
+# This PEP is called after an AVU is added (option = 'add'), set (option =
+# 'set') or removed (option = 'rm') in the research area or the vault.
+@rule.make()
+def py_acPostProcForModifyAVUMetadata(ctx: rule.Context,
+                                      option: str,
+                                      obj_type: str,
+                                      obj_name: str,
+                                      attr: str,
+                                      value: str,
+                                      unit: str) -> None:
+    post_meta_modify(ctx, option, obj_type, obj_name, attr, value, unit)
+
+
+# This PEP is called after the operations of a request to the atomic metadata operations
+# API have been applied successfully. Post conditions are performed for each operation in
+# order, in the same way as for the equivalent regular metadata modification.
+@rule.make()
+def pep_api_atomic_apply_metadata_operations_post(ctx: rule.Context,
+                                                  instance_name: str,
+                                                  rs_comm: object,
+                                                  json_input: object,
+                                                  json_output: object) -> None:
+    log.debug(ctx, 'pep_api_atomic_apply_metadata_operations_post')
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    request = get_atomic_metadata_operations(raw_input)
+    if request is None:
+        # Should not happen, since the pre-PEP denies requests that cannot be parsed.
+        log.write(ctx, 'pep_api_atomic_apply_metadata_operations_post: could not parse atomic metadata operations input')
+        return
+
+    # Perform post conditions for all operations, even if one of them fails, since all
+    # operations have already been applied. Report the first error afterwards.
+    first_error = None
+    for index, (option, attr, value, unit) in enumerate(request.operations):
+        try:
+            post_meta_modify(ctx, option, request.obj_type, request.obj_name, attr, value, unit)
+        except Exception as e:
+            log.write(ctx, f'pep_api_atomic_apply_metadata_operations_post: post conditions failed for operation {index} on <{request.obj_name}>: {e}')
+            if first_error is None:
+                first_error = e
+
+    if first_error is not None:
+        raise first_error
 # }}}
 
 
@@ -536,9 +837,37 @@ def pep_api_mod_access_control_pre(ctx: rule.Context,
         return policy.succeed()
 
     path = str(mod_access_control_inp.path)
-    if pathutil.info(path).space in [pathutil.Space.RESEARCH, pathutil.Space.DEPOSIT]:
+    if is_acl_modification_restricted_path(path):
         # Prevent ichmod in research and deposit space by normal users.
-        return policy.fail('Mod access control not allowed')
+        return policy.fail(f'ACL modification not allowed for path <{path}>')
+
+    return policy.succeed()
+
+
+@policy.require()
+def pep_api_atomic_apply_acl_operations_pre(ctx: rule.Context,
+                                            instance_name: str,
+                                            rs_comm: object,
+                                            json_input: object,
+                                            json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_atomic_apply_acl_operations_pre')
+    actor = user.user_and_zone(ctx)
+    if user.is_rodsadmin(ctx, actor):
+        return policy.succeed()
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    path = get_atomic_acl_operations_logical_path(raw_input)
+    if path is None:
+        # Deny requests we cannot inspect, rather than letting them through unchecked.
+        return policy.fail('Could not parse atomic ACL operations input')
+
+    if is_acl_modification_restricted_path(path):
+        # Prevent ACL changes in research and deposit space by normal users.
+        return policy.fail(f'Atomic ACL operations not allowed for path <{path}>')
 
     return policy.succeed()
 
@@ -561,6 +890,11 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
     if not (hint == addr == ''):
         return policy.fail('Disallowed hint/addr in execcmd')
 
+    # This script copies data as rodsadmin. Only allow the copies that the vault and
+    # deposit modules schedule for the actor.
+    if cmd == vault_utils.COPY_TO_RESEARCH_SCRIPT:
+        return can_execcmd_copy_to_research(ctx, actor, args)
+
     # This script changes ACLs as rodsadmin. Only allow the changes that the data
     # request module needs.
     if cmd == datarequest_permission_utils.TEMP_PERMISSION_SCRIPT:
@@ -569,9 +903,18 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
         else:
             return policy.fail("Cannot run DR module temp permission script because DR module has been disabled.")
 
-    # Allow scheduled admin scripts.
-    if cmd.startswith('admin-scheduled-'):
-        return policy.succeed()
+    # This script changes the deaccession status of vault data packages as
+    # rodsadmin. Only allow the requests that the vault deaccession module makes.
+    if cmd == vault_deaccession_policy_utils.VAULT_DEACCESSION_SCRIPT:
+        return can_execcmd_vault_deaccession(ctx, actor, args)
+
+    # This script schedules archiving or unarchiving of vault data packages as
+    # rodsadmin. Only allow the requests that the vault archive module makes.
+    if cmd == vault_archive_policy_utils.VAULT_ARCHIVE_SCRIPT:
+        if config.enable_data_package_archive:
+            return can_execcmd_vault_archive(ctx, actor, args)
+        else:
+            return policy.fail("Cannot run vault archive script because data package archiving has been disabled.")
 
     # Allow 'admin-*' scripts, if first arg is the actor username&zone.
     if cmd.startswith('admin-'):
@@ -581,6 +924,54 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
             return policy.fail('Actor not given as first arg to admin- execcmd')
 
     return policy.fail('No execcmd privileges for this command')
+
+
+def can_execcmd_copy_to_research(ctx: rule.Context,
+                                 actor: user.User,
+                                 args: str) -> policy.Succeed | policy.Fail:
+    """Check a copy-to-research request via msiExecCmd.
+
+    Looks up the facts that need iRODS and passes them to the logic in
+    vault_utils. This runs as the actor, so the lookups match those in
+    api_vault_copy_to_research and api_deposit_copy_data_package.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    try:
+        request = vault_utils.parse_copy_to_research_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid copy-to-research request: {e}')
+
+    try:
+        _, _, origin_group, _ = pathutil.info(request.origin)
+        _, _, target_group, _ = pathutil.info(request.target)
+        target_parent, _ = pathutil.chop(request.target)
+        origin_category = groups.group_category(ctx, origin_group)
+
+        target_exists = collection.exists(ctx, request.target)
+        target_parent_exists = collection.exists(ctx, target_parent)
+        facts = vault_utils.CopyToResearchFacts(
+            origin_readable=collection.exists(ctx, request.origin),
+            actor_is_origin_datamanager=(origin_category != ''
+                                         and groups.user_is_datamanager(ctx, origin_category, str(actor))),
+            target_group_role=groups.user_role(ctx, str(actor), target_group),
+            target_exists=target_exists,
+            target_parent_exists=target_parent_exists,
+            target_locked=target_exists and meta_form.get_coll_lock_count(ctx, request.target) > 0,
+            target_parent_locked=target_parent_exists and meta_form.get_coll_lock_count(ctx, target_parent) > 0,
+            target_has_data=target_exists and not collection.is_empty(ctx, request.target))
+    except Exception as e:
+        return policy.fail(f'Could not check copy-to-research request: {e}')
+
+    reason = vault_utils.copy_to_research_denial_reason(request, str(actor), facts)
+    if reason is None:
+        return policy.succeed()
+    else:
+        return policy.fail(f'Copy to research not allowed: {reason}')
 
 
 def can_execcmd_datarequest_temp_permission(ctx: rule.Context,
@@ -616,6 +1007,88 @@ def can_execcmd_datarequest_temp_permission(ctx: rule.Context,
         request, roles, status, target_is_dac_member, target_is_owner)
     if reason is not None:
         return policy.fail(f'Data request permission change not allowed: {reason}')
+
+    return policy.succeed()
+
+
+def can_execcmd_vault_deaccession(ctx: rule.Context,
+                                  actor: user.User,
+                                  args: str) -> policy.Succeed | policy.Fail:
+    """Check a vault data package deaccession request via msiExecCmd.
+
+    Looks up the facts that need iRODS and passes them to the logic in
+    vault_deaccession_policy_utils. This runs as the actor, so the lookups are the
+    same as those in request_deaccession_status_transition.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    import vault_deaccession
+
+    try:
+        request = vault_deaccession_policy_utils.parse_vault_deaccession_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid vault deaccession request: {e}')
+
+    try:
+        category = groups.group_category(ctx, request.vault_group)
+        actor_is_datamanager = groups.user_is_datamanager(ctx, category, str(actor))
+        actor_is_admin = admin.is_admin(ctx, actor.name)
+        transition_pending = vault_deaccession.is_transition_pending(
+            ctx, collection.id_from_name(ctx, request.coll))
+        current_status = vault_deaccession.vault_deaccession_status(ctx, request.coll)
+        transition_legal = policies_deaccession_status.can_transition_deaccession_status(
+            ctx, request.coll, current_status, constants.vault_deaccession_state(request.status))
+    except Exception as e:
+        return policy.fail(f'Could not check vault deaccession request: {e}')
+
+    reason = vault_deaccession_policy_utils.vault_deaccession_denial_reason(
+        request, actor_is_datamanager, actor_is_admin, transition_pending, transition_legal)
+    if reason is not None:
+        return policy.fail(f'Vault deaccession request not allowed: {reason}')
+
+    return policy.succeed()
+
+
+def can_execcmd_vault_archive(ctx: rule.Context,
+                              actor: user.User,
+                              args: str) -> policy.Succeed | policy.Fail:
+    """Check a vault data package archive or unarchive request via msiExecCmd.
+
+    Looks up the facts that need iRODS and passes them to the logic in
+    vault_archive_policy_utils. This runs as the actor, so the lookups are the
+    same as those in api_vault_archive and api_vault_extract.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    # Only imported when data package archiving is enabled (see __init__.py).
+    import vault_archive
+
+    try:
+        request = vault_archive_policy_utils.parse_vault_archive_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid vault archive request: {e}')
+
+    try:
+        category = groups.group_category(ctx, request.vault_group)
+        actor_is_datamanager = groups.user_is_datamanager(ctx, category, str(actor))
+        archival_status = vault_archive.vault_archival_status(ctx, request.coll) or None
+        archivable = (request.action == vault_archive_policy_utils.ACTION_ARCHIVE
+                      and vault_archive.vault_archivable(ctx, request.coll))
+    except Exception as e:
+        return policy.fail(f'Could not check vault archive request: {e}')
+
+    reason = vault_archive_policy_utils.vault_archive_denial_reason(
+        request, actor_is_datamanager, archival_status, archivable)
+    if reason is not None:
+        return policy.fail(f'Vault archive request not allowed: {reason}')
 
     return policy.succeed()
 
