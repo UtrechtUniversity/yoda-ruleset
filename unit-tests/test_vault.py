@@ -1,6 +1,6 @@
 """Unit tests for the vault functions"""
 
-__copyright__ = 'Copyright (c) 2023-2024, Utrecht University'
+__copyright__ = 'Copyright (c) 2023-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import base64
@@ -10,7 +10,17 @@ from unittest import TestCase
 
 sys.path.append('..')
 
-from vault_utils import copy_to_research_denial_reason, CopyToResearchFacts, get_copy_irsync_command, get_sanity_checks_results_copy_to_research_paths, get_sanity_checks_results_copy_to_vault_paths, parse_copy_to_research_args
+from vault_utils import (
+    copy_to_research_denial_reason,
+    CopyToResearchFacts,
+    get_copy_irsync_command,
+    get_sanity_checks_results_copy_to_research_paths,
+    get_sanity_checks_results_copy_to_vault_paths,
+    parse_copy_to_research_args,
+    parse_remove_empty_orphan_vault_args,
+    remove_empty_orphan_vault_denial_reason,
+    RemoveEmptyOrphanVaultFacts
+)
 
 
 class VaultTest(TestCase):
@@ -113,21 +123,19 @@ def b64(value):
     return base64.b64encode(value.encode()).decode()
 
 
-def copy_args(origin=ORIGIN, target=RESEARCH_TARGET, receiver=ACTOR, retry="1", actor=ACTOR):
-    return " ".join([actor, b64(origin), b64(target), b64(receiver), b64(retry)])
-
-
 class VaultCopyToResearchPolicyTest(TestCase):
+    def copy_args(self, origin=ORIGIN, target=RESEARCH_TARGET, receiver=ACTOR, retry="1", actor=ACTOR):
+        return " ".join([actor, b64(origin), b64(target), b64(receiver), b64(retry)])
 
     def reason(self, facts, **kwargs):
         """Return the denial reason (None if allowed) for a request."""
-        request = parse_copy_to_research_args(copy_args(**kwargs), ACTOR)
+        request = parse_copy_to_research_args(self.copy_args(**kwargs), ACTOR)
         return copy_to_research_denial_reason(request, ACTOR, facts)
 
     # Argument parsing
 
     def test_parse_valid(self):
-        request = parse_copy_to_research_args(copy_args(), ACTOR)
+        request = parse_copy_to_research_args(self.copy_args(), ACTOR)
         self.assertEqual(request.origin, ORIGIN)
         self.assertEqual(request.target, RESEARCH_TARGET)
         self.assertEqual(request.receiver, ACTOR)
@@ -136,21 +144,21 @@ class VaultCopyToResearchPolicyTest(TestCase):
     def test_parse_paths_with_spaces_and_quotes(self):
         # Base64 encoding allows any characters in iRODS paths, except control characters.
         origin = "/tempZone/home/vault-foo/my 'package'"
-        request = parse_copy_to_research_args(copy_args(origin=origin, target="/tempZone/home/research-bar/my 'package'"), ACTOR)
+        request = parse_copy_to_research_args(self.copy_args(origin=origin, target="/tempZone/home/research-bar/my 'package'"), ACTOR)
         self.assertEqual(request.origin, origin)
 
     def test_parse_rejects_wrong_number_of_args(self):
-        valid = copy_args()
+        valid = self.copy_args()
         for a in ["", ACTOR, valid + " extra", valid.replace(" ", "  ", 1), " " + valid, " ".join(valid.split(" ")[:4])]:
             with self.assertRaises(ValueError, msg=a):
                 parse_copy_to_research_args(a, ACTOR)
 
     def test_parse_rejects_other_actor(self):
         with self.assertRaises(ValueError):
-            parse_copy_to_research_args(copy_args(actor="otheruser#tempZone"), ACTOR)
+            parse_copy_to_research_args(self.copy_args(actor="otheruser#tempZone"), ACTOR)
 
     def test_parse_rejects_invalid_base64(self):
-        valid = copy_args().split(" ")
+        valid = self.copy_args().split(" ")
         for bad in ["not base64!", "YWJj=", "'YWJj'", b64("x")[:-1]]:
             with self.assertRaises(ValueError, msg=bad):
                 parse_copy_to_research_args(" ".join([valid[0], bad] + valid[2:]), ACTOR)
@@ -158,14 +166,14 @@ class VaultCopyToResearchPolicyTest(TestCase):
     def test_parse_rejects_control_characters(self):
         for origin in [ORIGIN + "\n", ORIGIN + "\x00x", ORIGIN + "\tx"]:
             with self.assertRaises(ValueError, msg=repr(origin)):
-                parse_copy_to_research_args(copy_args(origin=origin), ACTOR)
+                parse_copy_to_research_args(self.copy_args(origin=origin), ACTOR)
         with self.assertRaises(ValueError):
-            parse_copy_to_research_args(copy_args(receiver=ACTOR + "\n"), ACTOR)
+            parse_copy_to_research_args(self.copy_args(receiver=ACTOR + "\n"), ACTOR)
 
     def test_parse_rejects_invalid_retry_count(self):
         for retry in ["", "-1", "1.0", "1,0", "one", " 1"]:
             with self.assertRaises(ValueError, msg=retry):
-                parse_copy_to_research_args(copy_args(retry=retry), ACTOR)
+                parse_copy_to_research_args(self.copy_args(retry=retry), ACTOR)
 
     def test_parse_rejects_invalid_paths(self):
         cases = [
@@ -183,7 +191,7 @@ class VaultCopyToResearchPolicyTest(TestCase):
         ]
         for origin, target in cases:
             with self.assertRaises(ValueError, msg=(origin, target)):
-                parse_copy_to_research_args(copy_args(origin=origin, target=target), ACTOR)
+                parse_copy_to_research_args(self.copy_args(origin=origin, target=target), ACTOR)
 
     # Checks shared by research and deposit targets
 
@@ -255,3 +263,74 @@ class VaultCopyToResearchPolicyTest(TestCase):
     def test_deposit_target_must_be_deposit_collection(self):
         self.assertIsNotNone(self.reason(DEPOSIT_FACTS, target="/tempZone/home/deposit-pilot"))
         self.assertIsNotNone(self.reason(DEPOSIT_FACTS, target=DEPOSIT_TARGET + "/sub"))
+
+
+VAULT = "vault-foo"
+
+# Facts for a valid remove empty orphan vault request.
+REMOVE_VAULT_FACTS = RemoveEmptyOrphanVaultFacts(actor_is_rodsadmin=True,
+                                                 actor_has_priv_group_add=True,
+                                                 vault_name_valid=True,
+                                                 vault_group_exists=True,
+                                                 base_group_exists=False,
+                                                 vault_coll_empty=True)
+
+
+class VaultRemoveEmptyOrphanVaultPolicyTest(TestCase):
+    def copy_args(self, actor=ACTOR, vault=VAULT):
+        return " ".join([actor, vault])
+
+    def reason(self, facts):
+        """Return the denial reason (None if allowed) for a request."""
+        return remove_empty_orphan_vault_denial_reason(facts)
+
+    # Argument parsing
+
+    def test_parse_valid(self):
+        request = parse_remove_empty_orphan_vault_args(self.copy_args(), ACTOR)
+        self.assertEqual(request.vault, VAULT)
+
+    def test_parse_rejects_wrong_number_of_args(self):
+        valid = self.copy_args()
+        for a in ["", ACTOR, valid + " extra", f"{ACTOR}  {VAULT}", f" {valid}", f"{valid} "]:
+            with self.subTest(args=a), self.assertRaisesRegex(ValueError, "Expected exactly 2 arguments"):
+                parse_remove_empty_orphan_vault_args(a, ACTOR)
+
+    def test_parse_rejects_other_actor(self):
+        with self.assertRaisesRegex(ValueError, "Actor not given as first argument"):
+            parse_remove_empty_orphan_vault_args(self.copy_args(actor="otheruser#tempZone"), ACTOR)
+
+    def test_parse_rejects_control_characters(self):
+        for vault in [VAULT + "\n", VAULT + "\x00", VAULT + "\tx"]:
+            with self.subTest(vault=repr(vault)), self.assertRaisesRegex(ValueError, "control characters"):
+                parse_remove_empty_orphan_vault_args(self.copy_args(vault=vault), ACTOR)
+
+    def test_parse_rejects_invalid_vault_name(self):
+        for vault in ["research-bar", "notavault", "vault-", "vault-foo/bar"]:
+            with self.subTest(vault=vault), self.assertRaisesRegex(ValueError, "Vault name is invalid"):
+                parse_remove_empty_orphan_vault_args(self.copy_args(vault=vault), ACTOR)
+
+    # Denial reasons
+
+    def test_allowed(self):
+        self.assertIsNone(self.reason(REMOVE_VAULT_FACTS))
+
+    def test_actor_must_have_permission(self):
+        facts = replace(REMOVE_VAULT_FACTS, actor_is_rodsadmin=False, actor_has_priv_group_add=False)
+        self.assertEqual(self.reason(facts), "Actor must be a rodsadmin or have priv-group-add")
+
+    def test_vault_name_must_be_valid(self):
+        facts = replace(REMOVE_VAULT_FACTS, vault_name_valid=False)
+        self.assertEqual(self.reason(facts), "Vault name is invalid")
+
+    def test_vault_group_must_exist(self):
+        facts = replace(REMOVE_VAULT_FACTS, vault_group_exists=False)
+        self.assertEqual(self.reason(facts), "Vault group does not exist")
+
+    def test_base_group_must_not_exist(self):
+        facts = replace(REMOVE_VAULT_FACTS, base_group_exists=True)
+        self.assertEqual(self.reason(facts), "Base group of vault still exists")
+
+    def test_vault_collection_must_be_empty(self):
+        facts = replace(REMOVE_VAULT_FACTS, vault_coll_empty=False)
+        self.assertEqual(self.reason(facts), "Vault collection is not empty")

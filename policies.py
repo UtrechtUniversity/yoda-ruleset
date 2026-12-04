@@ -916,6 +916,10 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
         else:
             return policy.fail("Cannot run vault archive script because data package archiving has been disabled.")
 
+    # This script removes empty orphan vaults as rodsadmin.
+    if cmd == vault_utils.REMOVE_EMPTY_ORPHAN_VAULT_SCRIPT:
+        return can_execcmd_remove_empty_orphan_vault(ctx, actor, args)
+
     # Allow 'admin-*' scripts, if first arg is the actor username&zone.
     if cmd.startswith('admin-'):
         if args == str(actor) or args.startswith(str(actor) + ' '):
@@ -1091,6 +1095,52 @@ def can_execcmd_vault_archive(ctx: rule.Context,
         return policy.fail(f'Vault archive request not allowed: {reason}')
 
     return policy.succeed()
+
+
+def can_execcmd_remove_empty_orphan_vault(ctx: rule.Context,
+                                          actor: user.User,
+                                          args: str) -> policy.Succeed | policy.Fail:
+    """Check whether an actor may remove an empty orphan vault via msiExecCmd.
+
+    Unlike uuGroupPolicyCanGroupRemove, this cannot check for group manager
+    status, since the research group is already removed. It checks rodsadmin
+    status or priv-group-add membership instead, along with the vault name,
+    group and base group existence, and whether the vault collection is empty.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    try:
+        request = vault_utils.parse_remove_empty_orphan_vault_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid remove-empty-orphan-vault request: {e}')
+
+    try:
+        actor_is_rodsadmin = user.is_rodsadmin(ctx, actor)
+        actor_has_priv_group_add = user.is_member_of(ctx, "priv-group-add", actor)
+        vault_name_valid = request.vault.startswith("vault-") and yoda_names.is_valid_groupname(request.vault)
+        vault_group_exists = group.exists(ctx, request.vault)
+        base_group_exists = request.vault != ctx.uuGetBaseGroup(request.vault, '')['arguments'][1]
+        vault_coll_empty = collection.is_empty(ctx, f"/{user.zone(ctx)}/home/{request.vault}")
+
+        facts = vault_utils.RemoveEmptyOrphanVaultFacts(
+            actor_is_rodsadmin=actor_is_rodsadmin,
+            actor_has_priv_group_add=actor_has_priv_group_add,
+            vault_name_valid=vault_name_valid,
+            vault_group_exists=vault_group_exists,
+            base_group_exists=base_group_exists,
+            vault_coll_empty=vault_coll_empty)
+    except Exception as e:
+        return policy.fail(f'Removing empty orphan vault failed: {e}')
+
+    reason = vault_utils.remove_empty_orphan_vault_denial_reason(facts)
+    if reason is None:
+        return policy.succeed()
+    else:
+        return policy.fail(f'Remove empty orphan vault not allowed: {reason}')
 
 
 @rule.make()
