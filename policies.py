@@ -458,16 +458,6 @@ def pep_api_coll_repl_pre(ctx: rule.Context,
     return can_include_metadata_acl(ctx, coll_repl_inp.condInput)
 
 
-@policy.require()
-def pep_api_struct_file_bundle_pre(ctx: rule.Context,
-                                   instance_name: str,
-                                   rs_comm: object,
-                                   struct_file_bundle_inp: object) -> policy.Succeed | policy.Fail:
-    # Creating a bundle (e.g. "ibun -c") uses the condInput of the request for an internal
-    # create / open operation of the bundle data object, which does not trigger the create / open PEPs.
-    return can_include_metadata_acl(ctx, struct_file_bundle_inp.condInput)
-
-
 # Disabled: caught by acPreProcForObjRename
 # @policy.require()
 # def pep_api_data_obj_rename_pre(ctx, instance_name, rs_comm, data_obj_rename_inp):
@@ -1416,6 +1406,121 @@ def pep_api_sync_mounted_coll_pre(ctx: rule.Context,
     # not used in any legitimate feature and involve potential security risks.
     log.debug(ctx, 'check sync_mounted_coll_pre for <{}>'.format(data_object.objPath))
     return policy.fail("Synchronizing mounted collections on the server is not allowed.")
+
+
+# Structured file (tar/zip) APIs {{{
+# Hardening: the structured file APIs below are only allowed when the proxy user is a
+# rodsadmin in the local zone. This covers server-to-server connections (iRODS forwards
+# some of these calls internally to the server hosting the resource) and rodsadmin clients,
+# and denies direct calls by regular users.
+#
+# Structured file APIs that are blocked unconditionally are handled by separate PEPs:
+# struct_file_ext_and_reg, sub_struct_file_get and sub_struct_file_put.
+
+def _require_privileged_proxy_user(ctx: rule.Context, api_name: str) -> policy.Succeed | policy.Fail:
+    proxy_user_data = session_vars.get_map(ctx.rei).get('proxy_user', {})
+    if is_privileged_proxy_user(proxy_user_data):
+        return policy.succeed()
+
+    return policy.fail(f'{api_name} is not allowed')
+
+
+@policy.require()
+def pep_api_struct_file_extract_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Struct file extract')
+
+
+@policy.require()
+def pep_api_struct_file_sync_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Struct file sync')
+
+
+@policy.require()
+def pep_api_struct_file_bundle_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    # Note: this also blocks "ibun -c" for regular users.
+    return _require_privileged_proxy_user(ctx, 'Struct file bundle')
+
+
+@policy.require()
+def pep_api_unbun_and_reg_phy_bunfile_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Unbundle and register physical bundle file')
+
+
+@policy.require()
+def pep_api_sub_struct_file_create_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file create')
+
+
+@policy.require()
+def pep_api_sub_struct_file_open_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file open')
+
+
+@policy.require()
+def pep_api_sub_struct_file_read_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file read')
+
+
+@policy.require()
+def pep_api_sub_struct_file_write_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file write')
+
+
+@policy.require()
+def pep_api_sub_struct_file_close_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file close')
+
+
+@policy.require()
+def pep_api_sub_struct_file_lseek_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file lseek')
+
+
+@policy.require()
+def pep_api_sub_struct_file_stat_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file stat')
+
+
+@policy.require()
+def pep_api_sub_struct_file_truncate_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file truncate')
+
+
+@policy.require()
+def pep_api_sub_struct_file_rename_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file rename')
+
+
+@policy.require()
+def pep_api_sub_struct_file_unlink_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file unlink')
+
+
+@policy.require()
+def pep_api_sub_struct_file_mkdir_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file mkdir')
+
+
+@policy.require()
+def pep_api_sub_struct_file_rmdir_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file rmdir')
+
+
+@policy.require()
+def pep_api_sub_struct_file_opendir_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file opendir')
+
+
+@policy.require()
+def pep_api_sub_struct_file_readdir_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file readdir')
+
+
+@policy.require()
+def pep_api_sub_struct_file_closedir_pre(ctx: rule.Context, *args: Any) -> policy.Succeed | policy.Fail:
+    return _require_privileged_proxy_user(ctx, 'Sub struct file closedir')
+
+# }}}
 
 
 pep_api_authenticate_post_checked_config = False

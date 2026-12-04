@@ -90,6 +90,17 @@ CRONJOB_STATE = {
 }
 """Cronjob states."""
 
+MAX_QUERY_LIMIT = 999999999  # GenQuery upper limit value for query results to override default limit of 256
+
+# iRODS authFlag values
+# See /lib/core/include/irods/rodsUser.h in iRODS source code
+NO_USER_AUTH = 0           # Not authenticated yet
+PUBLIC_USER_AUTH = 1       # Not authenticated yet. Deprecated in v5.1.0
+REMOTE_USER_AUTH = 2       # Authenticated as remote user
+LOCAL_USER_AUTH = 3        # Authenticated as local user
+REMOTE_PRIV_USER_AUTH = 4  # Privileged user, authenticated against remote zone
+LOCAL_PRIV_USER_AUTH = 5   # Privileged user, authenticated against local zone
+
 
 class vault_package_state(Enum):
     """Vault package states."""
