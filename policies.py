@@ -12,6 +12,7 @@ import genquery
 import orjson
 import session_vars
 
+import admin
 import datarequest
 import datarequest_permission_utils
 import folder
@@ -26,6 +27,7 @@ import replication
 import revisions
 import vault
 import vault_archive_policy_utils
+import vault_deaccession_policy_utils
 import vault_utils
 from policies_utils import *
 from util import *
@@ -606,6 +608,11 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
         else:
             return policy.fail("Cannot run DR module temp permission script because DR module has been disabled.")
 
+    # This script changes the deaccession status of vault data packages as
+    # rodsadmin. Only allow the requests that the vault deaccession module makes.
+    if cmd == vault_deaccession_policy_utils.VAULT_DEACCESSION_SCRIPT:
+        return can_execcmd_vault_deaccession(ctx, actor, args)
+
     # This script schedules archiving or unarchiving of vault data packages as
     # rodsadmin. Only allow the requests that the vault archive module makes.
     if cmd == vault_archive_policy_utils.VAULT_ARCHIVE_SCRIPT:
@@ -709,6 +716,48 @@ def can_execcmd_datarequest_temp_permission(ctx: rule.Context,
         request, roles, status, target_is_dac_member, target_is_owner)
     if reason is not None:
         return policy.fail(f'Data request permission change not allowed: {reason}')
+
+    return policy.succeed()
+
+
+def can_execcmd_vault_deaccession(ctx: rule.Context,
+                                  actor: user.User,
+                                  args: str) -> policy.Succeed | policy.Fail:
+    """Check a vault data package deaccession request via msiExecCmd.
+
+    Looks up the facts that need iRODS and passes them to the logic in
+    vault_deaccession_policy_utils. This runs as the actor, so the lookups are the
+    same as those in request_deaccession_status_transition.
+
+    :param ctx:   Combined type of a callback and rei struct
+    :param actor: User running msiExecCmd
+    :param args:  Arguments passed to msiExecCmd
+
+    :returns: Policy result
+    """
+    import vault_deaccession
+
+    try:
+        request = vault_deaccession_policy_utils.parse_vault_deaccession_args(args, str(actor))
+    except ValueError as e:
+        return policy.fail(f'Invalid vault deaccession request: {e}')
+
+    try:
+        category = groups.group_category(ctx, request.vault_group)
+        actor_is_datamanager = groups.user_is_datamanager(ctx, category, str(actor))
+        actor_is_admin = admin.is_admin(ctx, actor.name)
+        transition_pending = vault_deaccession.is_transition_pending(
+            ctx, collection.id_from_name(ctx, request.coll))
+        current_status = vault_deaccession.vault_deaccession_status(ctx, request.coll)
+        transition_legal = policies_deaccession_status.can_transition_deaccession_status(
+            ctx, request.coll, current_status, constants.vault_deaccession_state(request.status))
+    except Exception as e:
+        return policy.fail(f'Could not check vault deaccession request: {e}')
+
+    reason = vault_deaccession_policy_utils.vault_deaccession_denial_reason(
+        request, actor_is_datamanager, actor_is_admin, transition_pending, transition_legal)
+    if reason is not None:
+        return policy.fail(f'Vault deaccession request not allowed: {reason}')
 
     return policy.succeed()
 
