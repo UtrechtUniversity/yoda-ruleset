@@ -621,10 +621,6 @@ def py_acPreProcForExecCmd(ctx: rule.Context,
         else:
             return policy.fail("Cannot run vault archive script because data package archiving has been disabled.")
 
-    # Allow scheduled admin scripts.
-    if cmd.startswith('admin-scheduled-'):
-        return policy.succeed()
-
     # Allow 'admin-*' scripts, if first arg is the actor username&zone.
     if cmd.startswith('admin-'):
         if args == str(actor) or args.startswith(str(actor) + ' '):
