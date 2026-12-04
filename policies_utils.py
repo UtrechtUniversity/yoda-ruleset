@@ -250,10 +250,27 @@ def is_forwarded_pam_auth_request(proxy_user_data: dict,
     :returns: Boolean indicating whether this is a forwarded PAM password check
     """
     # Refers to rodsadmin privileges in local zone
-    LOCAL_PRIV_USER_AUTH = 5
-    return (proxy_user_data['authentication_info']['privilege_level'] == LOCAL_PRIV_USER_AUTH
+    return (proxy_user_data['authentication_info']['privilege_level'] == constants.LOCAL_PRIV_USER_AUTH
             and auth_scheme == 'pam_password'
             and auth_operation == 'auth_agent_auth_request')
+
+
+def is_privileged_proxy_user(proxy_user_data: dict) -> bool:
+    """Check whether the proxy user of a connection has rodsadmin privileges in the local zone.
+
+    This is the case for rodsadmin clients and for server-to-server connections, where the
+    service account is the proxy user. We rely on the privilege level rather than the proxy
+    user name, because the name comes from the startup pack.
+
+    :param proxy_user_data: Proxy user data from the session variables
+
+    :returns: Boolean indicating whether the proxy user is a privileged local user
+    """
+    # Refers to rodsadmin privileges in local zone
+    try:
+        return int(proxy_user_data['authentication_info']['privilege_level']) == constants.LOCAL_PRIV_USER_AUTH
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 # Name of the data request status attribute. This value must match DATAREQUESTSTATUSATTRNAME

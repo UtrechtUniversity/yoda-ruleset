@@ -255,6 +255,20 @@ class PoliciesTest(TestCase):
             'auth_agent_auth_response',
         ))
 
+    def test_is_privileged_proxy_user(self):
+        def proxy(level):
+            return {'user_name': 'x', 'irods_zone': 'tempZone',
+                    'authentication_info': {'privilege_level': level}}
+        self.assertTrue(is_privileged_proxy_user(proxy(5)))
+        self.assertTrue(is_privileged_proxy_user(proxy('5')))
+        self.assertFalse(is_privileged_proxy_user(proxy(4)))  # Privileged remote user
+        self.assertFalse(is_privileged_proxy_user(proxy(3)))  # Local user
+        self.assertFalse(is_privileged_proxy_user(proxy(0)))
+        self.assertFalse(is_privileged_proxy_user(proxy(None)))
+        self.assertFalse(is_privileged_proxy_user(proxy('rodsadmin')))
+        self.assertFalse(is_privileged_proxy_user({}))
+        self.assertFalse(is_privileged_proxy_user({'authentication_info': {}}))
+
     def test_get_metadata_policy_category(self):
         cat = MetadataPolicyCategory
 
