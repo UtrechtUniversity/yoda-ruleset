@@ -9,10 +9,13 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Union
 
-from util import pathutil
+from util import pathutil, yoda_names
 
 # Name of the msiExecCmd script that copies a vault data package to research or deposit space.
 COPY_TO_RESEARCH_SCRIPT = "admin-copy-to-research.sh"
+
+# Name of the msiExecCmd script that removes empty orphan vaults.
+REMOVE_EMPTY_ORPHAN_VAULT_SCRIPT = "admin-remove-orphan-vault-if-empty.sh"
 
 # Group roles that allow writing in a research or deposit group (see groups.user_role).
 _WRITE_ROLES = ("normal", "manager")
@@ -278,3 +281,73 @@ def copy_to_research_denial_reason(request: CopyToResearchRequest,
 
     # Already rejected by parse_copy_to_research_args (see the sanity checks).
     return "Target must be in research or deposit space"
+
+
+@dataclass(frozen=True)
+class RemoveEmptyOrphanVaultRequest:
+    """Decoded arguments of a remove-empty-orphan-vault request (see admin-remove-orphan-vault-if-empty.sh)."""
+
+    vault: str   # Vault orphan to remove if empty
+
+
+@dataclass(frozen=True)
+class RemoveEmptyOrphanVaultFacts:
+    """Facts about a remove-empty-orphan-vault request, looked up as the actor."""
+
+    actor_is_rodsadmin:       bool  # Actor is a rodsadmin
+    actor_has_priv_group_add: bool  # Actor had priv group add
+    vault_name_valid:         bool  # Vault group name is valid
+    vault_group_exists:       bool  # Vault group exists
+    base_group_exists:        bool  # Base group exists
+    vault_coll_empty:         bool  # Vault collection is empty
+
+
+def parse_remove_empty_orphan_vault_args(args: str, actor: str) -> RemoveEmptyOrphanVaultRequest:
+    """Parse and validate the msiExecCmd argument string of the remove-empty-orphan-vault script.
+
+    The expected format is "<actor> <vault>", as constructed by uuPostSudoGroupRemove
+    in uuGroupPolicies.r.
+
+    :param args:  Argument string, as passed to msiExecCmd
+    :param actor: The user running msiExecCmd (user#zone)
+
+    :raises ValueError: If the arguments are invalid. The message gives the reason.
+
+    :returns: The decoded request
+    """
+    tokens = args.split(" ")
+    if len(tokens) != 2 or "" in tokens:
+        raise ValueError("Expected exactly 2 arguments separated by single spaces")
+
+    actor_arg, vault = tokens
+    if actor_arg != actor:
+        raise ValueError("Actor not given as first argument")
+
+    if _CONTROL_CHARS.search(vault):
+        raise ValueError("Argument contains control characters")
+
+    if not vault.startswith("vault-") or not yoda_names.is_valid_groupname(vault):
+        raise ValueError("Vault name is invalid")
+
+    return RemoveEmptyOrphanVaultRequest(vault=vault)
+
+
+def remove_empty_orphan_vault_denial_reason(facts: RemoveEmptyOrphanVaultFacts) -> Optional[str]:
+    """Decide whether a remove-empty-orphan-vault request is valid.
+
+    :param facts: Facts about the request, looked up as the actor
+
+    :returns: None if the removal is allowed, otherwise the reason for denying it
+    """
+    if not facts.actor_is_rodsadmin and not facts.actor_has_priv_group_add:
+        return "Actor must be a rodsadmin or have priv-group-add"
+    if not facts.vault_name_valid:
+        return "Vault name is invalid"
+    if not facts.vault_group_exists:
+        return "Vault group does not exist"
+    if facts.base_group_exists:
+        return "Base group of vault still exists"
+    if not facts.vault_coll_empty:
+        return "Vault collection is not empty"
+
+    return None
