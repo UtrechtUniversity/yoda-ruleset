@@ -510,6 +510,17 @@ def pep_api_data_obj_truncate_pre(ctx: rule.Context,
                           str(data_obj_truncate_inp.objPath))
 
 
+@policy.require()
+def pep_api_replica_truncate_pre(ctx: rule.Context,
+                                 instance_name: str,
+                                 rs_comm: object,
+                                 data_obj_inp: object,
+                                 json_output: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_replica_truncate_pre')
+    return can_data_write(ctx, user.user_and_zone(ctx),
+                          str(data_obj_inp.objPath))
+
+
 # Disabled: caught by acDataDeletePolicy
 # @policy.require()
 # def pep_api_data_obj_unlink_pre(ctx, instance_name, rs_comm, data_obj_unlink_inp):
