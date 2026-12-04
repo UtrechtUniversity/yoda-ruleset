@@ -72,6 +72,22 @@ def _create_tmp_collection(ctx):
     return path
 
 
+def _expected_resource_count(ctx):
+    """Returns the expected number of resources; the optional mock data archive adds one."""
+    count = 15
+    if resources.exists(ctx, "mockDataArchive"):
+        count += 1
+    return count
+
+
+def _expected_unixfilesystem_resources(ctx):
+    """Returns the expected unixfilesystem resources; includes the optional mock data archive."""
+    expected = ['bundleResc', 'dev001_1', 'dev001_2', 'dev002_1']
+    if resources.exists(ctx, "mockDataArchive"):
+        expected.append('mockDataArchive')
+    return sorted(expected)
+
+
 def _test_avu_associate_to_data(ctx):
     tmp_object = _create_tmp_object(ctx)
     avu.associate_to_data(ctx, tmp_object, "foo", "bar", "baz")
@@ -1009,7 +1025,7 @@ basic_integration_tests = [
      "check": lambda x: not x},
     {"name":   "util.resources.get_all_resource_names",
      "test": lambda ctx: resources.get_all_resource_names(ctx),
-     "check": lambda x: len(x) == 15},
+     "check": lambda ctx, x: len(x) == _expected_resource_count(ctx)},
     {"name":   "util.resources.get_children_by_name",
      "test": lambda ctx: resources.get_children_by_name(ctx, "dev001_p1"),
      "check": lambda x: x == ["dev001_1"]},
@@ -1018,7 +1034,7 @@ basic_integration_tests = [
      "check": lambda x: x == "dev001_p1"},
     {"name":   "util.resources.get_resource_names_by_type",
      "test": lambda ctx: resources.get_resource_names_by_type(ctx, "unixfilesystem"),
-     "check": lambda x: sorted(x) == sorted(['bundleResc', 'dev001_1', 'dev001_2', 'dev002_1'])},
+     "check": lambda ctx, x: sorted(x) == _expected_unixfilesystem_resources(ctx)},
     {"name":   "util.resources.get_type_by_name",
      "test": lambda ctx: resources.get_type_by_name(ctx, "dev001_1"),
      "check": lambda x: x == "unixfilesystem"},
@@ -1425,6 +1441,8 @@ def _test_copy_folder_to_research(ctx):
         for path in [vault_origin, research_target]:
             try:
                 if collection.exists(ctx, path):
+                    # Copied ACLs may exclude rods; take ownership so removal is allowed
+                    msi.set_acl(ctx, "recursive", "admin:own", user.full_name(ctx), path)
                     collection.remove(ctx, path)
             except Exception as e:
                 log.write(ctx, f"Clean up test files exception: {str(e)}")
