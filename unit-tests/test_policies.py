@@ -1,9 +1,10 @@
 """Unit tests for the policies"""
 
-__copyright__ = 'Copyright (c) 2023-2024, Utrecht University'
+__copyright__ = 'Copyright (c) 2023-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import sys
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +16,8 @@ sys.path.append('..')
 for _irods_module in ('genquery', 'session_vars', 'irods_types'):
     sys.modules.setdefault(_irods_module, MagicMock())
 
-from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_atomic_acl_operations_logical_path, get_session_refusal_reason, is_acl_modification_restricted_path, is_forwarded_pam_auth_request, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
+from policies_utils import *   # noqa: E402
+from policies_utils import _is_safe_genquery_inp   # noqa: E402 # Internal function, so import separately
 from util import config  # noqa: E402
 
 
@@ -253,6 +255,238 @@ class PoliciesTest(TestCase):
             'auth_agent_auth_response',
         ))
 
+    def test_get_metadata_policy_category(self):
+        cat = MetadataPolicyCategory
+
+        # Entities other than collections and data objects are not restricted.
+        self.assertEqual(get_metadata_policy_category("-u", "researcher", "org_status", ""), cat.UNRESTRICTED)
+        self.assertEqual(get_metadata_policy_category("-R", "irodsResc", "org_vault_status", ""), cat.UNRESTRICTED)
+
+        # Folder status.
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "org_status", ""), cat.FOLDER_STATUS)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a", "org_status", ""), cat.FOLDER_STATUS)
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/research-a/x/y.txt", "org_status", ""), cat.FOLDER_STATUS)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/deposit-a/x", "org_status", "u"), cat.FOLDER_STATUS)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/vault-a/x", "org_status", ""), cat.UNRESTRICTED)
+
+        # Scheduling metadata.
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "org_revision_scheduled", ""), cat.SCHEDULED_ORG_METADATA)
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/deposit-a/x.txt", "org_replication_scheduled", ""), cat.SCHEDULED_ORG_METADATA)
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/vault-a/x.txt", "org_replication_scheduled", ""), cat.UNRESTRICTED)
+
+        # Vault status.
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/vault-a/x", "org_vault_status", ""), cat.VAULT_STATUS)
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/vault-a/x/y.txt", "org_vault_status", ""), cat.VAULT_STATUS)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "org_vault_status", ""), cat.UNRESTRICTED)
+
+        # Research user metadata (only collections in research space).
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "title", "usr_0_s"), cat.RESEARCH_USER_METADATA)
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/research-a/x.txt", "title", "usr_0_s"), cat.UNRESTRICTED)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/deposit-a/x", "title", "usr_0_s"), cat.UNRESTRICTED)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "title", "usr"), cat.UNRESTRICTED)
+        # Folder status takes precedence over research user metadata.
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "org_status", "usr_0_s"), cat.FOLDER_STATUS)
+
+        # Data request status.
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/datarequests-research/1/datarequest.json", "status", ""), cat.DATAREQUEST_STATUS)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/datarequests-research/1", "status", ""), cat.DATAREQUEST_STATUS)
+        self.assertEqual(get_metadata_policy_category("-d", "/tempZone/home/research-a/x.txt", "status", ""), cat.UNRESTRICTED)
+
+        # Other metadata.
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/research-a/x", "foo", "bar"), cat.UNRESTRICTED)
+        self.assertEqual(get_metadata_policy_category("-C", "/tempZone/home/rods", "org_status", ""), cat.UNRESTRICTED)
+
+    def test_get_folder_status_modification_error(self):
+        self.assertIsNone(get_folder_status_modification_error("set", ""))
+        self.assertIsNone(get_folder_status_modification_error("rm", ""))
+        self.assertIsNone(get_folder_status_modification_error("rmw", ""))
+        self.assertEqual(get_folder_status_modification_error("set", "u"), 'Invalid status attribute')
+        self.assertEqual(get_folder_status_modification_error("add", "u"), 'Invalid status attribute')
+        self.assertIsNotNone(get_folder_status_modification_error("add", ""))
+        self.assertIsNotNone(get_folder_status_modification_error("mod", ""))
+
+    def test_get_folder_status_removal_error(self):
+        # Operations other than removals are not checked here.
+        self.assertIsNone(get_folder_status_removal_error("set", "LOCKED", "SUBMITTED"))
+        self.assertIsNone(get_folder_status_removal_error("add", "LOCKED", ""))
+        # Removing the current status is allowed.
+        self.assertIsNone(get_folder_status_removal_error("rm", "SUBMITTED", "SUBMITTED"))
+        self.assertIsNone(get_folder_status_removal_error("rmw", "SUBMITTED", "SUBMITTED"))
+        self.assertIsNone(get_folder_status_removal_error("rmw", "SUB%", "SUBMITTED"))
+        self.assertIsNone(get_folder_status_removal_error("rmw", "%", "LOCKED"))
+        # Removing a status value that the folder does not have is not allowed (e.g. a bogus
+        # value used to unlock a submitted folder without changing its status).
+        self.assertIsNotNone(get_folder_status_removal_error("rm", "bogus", "SUBMITTED"))
+        self.assertIsNotNone(get_folder_status_removal_error("rm", "LOCKED", "SUBMITTED"))
+        self.assertIsNotNone(get_folder_status_removal_error("rm", "submitted", "SUBMITTED"))
+        self.assertIsNotNone(get_folder_status_removal_error("rmw", "LOCK%", "SUBMITTED"))
+        # Nothing to remove if the folder has no status.
+        self.assertIsNotNone(get_folder_status_removal_error("rm", "", ""))
+        self.assertIsNotNone(get_folder_status_removal_error("rm", "LOCKED", ""))
+        self.assertIsNotNone(get_folder_status_removal_error("rmw", "%", ""))
+
+    def test_is_valid_scheduling_balance_id(self):
+        self.assertTrue(is_valid_scheduling_balance_id("1"))
+        self.assertTrue(is_valid_scheduling_balance_id("32"))
+        self.assertTrue(is_valid_scheduling_balance_id("64"))
+        self.assertTrue(is_valid_scheduling_balance_id("01"))
+        self.assertFalse(is_valid_scheduling_balance_id("0"))
+        self.assertFalse(is_valid_scheduling_balance_id("65"))
+        self.assertFalse(is_valid_scheduling_balance_id("100"))
+        self.assertFalse(is_valid_scheduling_balance_id(""))
+        self.assertFalse(is_valid_scheduling_balance_id("x"))
+        self.assertFalse(is_valid_scheduling_balance_id("-1"))
+        # Values that int() would accept, but that are not in the format used by the ruleset.
+        self.assertFalse(is_valid_scheduling_balance_id("+5"))
+        self.assertFalse(is_valid_scheduling_balance_id(" 5"))
+        self.assertFalse(is_valid_scheduling_balance_id("5\n"))
+        self.assertFalse(is_valid_scheduling_balance_id("1_0"))
+        self.assertFalse(is_valid_scheduling_balance_id("\u0665"))
+
+    def test_get_scheduled_org_metadata_value_error(self):
+        replication = "org_replication_scheduled"
+        revision = "org_revision_scheduled"
+
+        # Values in the format used by the ruleset (see replication.py and revisions.py).
+        self.assertIsNone(get_scheduled_org_metadata_value_error(replication, "irodsResc,irodsRescRepl,1"))
+        self.assertIsNone(get_scheduled_org_metadata_value_error(replication, "resc-a,resc_b,64"))
+        self.assertIsNone(get_scheduled_org_metadata_value_error(revision, "irodsResc,1"))
+        self.assertIsNone(get_scheduled_org_metadata_value_error(revision, "irodsResc,64"))
+
+        # Other attributes are not checked here.
+        self.assertIsNone(get_scheduled_org_metadata_value_error("org_status", "anything"))
+        self.assertIsNone(get_scheduled_org_metadata_value_error("org_replication_status", "bar"))
+
+        # Values that the batch jobs cannot parse, which would block processing.
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,b,x"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,b"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,b,1,2"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, ""))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "a,x"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "a"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "a,1,2"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, ""))
+
+        # Balance IDs outside the range used by the ruleset.
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,b,0"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,b,65"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "a,0"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "a, 5"))
+
+        # Invalid resource names, e.g. attempts to inject replication options.
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a++++irodsAdmin=,b,1"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,b++++all=,1"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, ",b,1"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a,,1"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(replication, "a b,c,1"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "a=b,1"))
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, ",1"))
+
+        # Legacy revision format (resource only, from v1.8 or earlier) is not created anymore.
+        self.assertIsNotNone(get_scheduled_org_metadata_value_error(revision, "irodsResc"))
+
+    def test_is_scheduled_org_metadata_option_allowed(self):
+        self.assertTrue(is_scheduled_org_metadata_option_allowed("add"))
+        self.assertFalse(is_scheduled_org_metadata_option_allowed("set"))
+        self.assertFalse(is_scheduled_org_metadata_option_allowed("rm"))
+        self.assertFalse(is_scheduled_org_metadata_option_allowed("rmw"))
+
+    def test_get_atomic_metadata_operations(self):
+        valid = (b'{"admin_mode": false, "entity_name": "/tempZone/home/research-a/x", "entity_type": "collection",'
+                 b' "operations": [{"operation": "add", "attribute": "a", "value": "v", "units": "u"},'
+                 b' {"operation": "remove", "attribute": "org_status", "value": "LOCKED"}]}\x00')
+        self.assertEqual(get_atomic_metadata_operations(valid),
+                         AtomicMetadataRequest("-C", "/tempZone/home/research-a/x",
+                                               [("add", "a", "v", "u"), ("rm", "org_status", "LOCKED", "")]))
+
+        for entity_type, obj_type in [("collection", "-C"), ("data_object", "-d"), ("resource", "-R"), ("user", "-u")]:
+            request = get_atomic_metadata_operations(
+                f'{{"entity_name": "x", "entity_type": "{entity_type}", "operations": []}}'.encode())
+            self.assertEqual(request, AtomicMetadataRequest(obj_type, "x", []))
+
+        invalid_inputs = [
+            b'',
+            b'not json',
+            b'\xff\xfe',
+            b'[]',
+            b'{"entity_type": "collection", "operations": []}',
+            b'{"entity_name": 42, "entity_type": "collection", "operations": []}',
+            b'{"entity_name": "x", "operations": []}',
+            b'{"entity_name": "x", "entity_type": "zone", "operations": []}',
+            b'{"entity_name": "x", "entity_type": "collection"}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": {}}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [], "admin_mode": "yes"}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": ["add"]}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"operation": "set", "attribute": "a", "value": "v"}]}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"attribute": "a", "value": "v"}]}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"operation": "add", "value": "v"}]}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"operation": "add", "attribute": "a"}]}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"operation": "add", "attribute": "a", "value": 1}]}',
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"operation": "add", "attribute": "a", "value": "v", "units": null}]}',
+            # One invalid operation invalidates the whole request.
+            b'{"entity_name": "x", "entity_type": "collection", "operations": [{"operation": "add", "attribute": "a", "value": "v"}, {"operation": "set", "attribute": "a", "value": "v"}]}',
+        ]
+        for invalid_input in invalid_inputs:
+            self.assertIsNone(get_atomic_metadata_operations(invalid_input), invalid_input)
+
+    def test_atomic_metadata_operations_policy_category(self):
+        """Atomic operations are classified the same way as the equivalent regular operations."""
+        request = get_atomic_metadata_operations(
+            b'{"entity_name": "/tempZone/home/research-a/x", "entity_type": "collection",'
+            b' "operations": [{"operation": "remove", "attribute": "org_status", "value": "LOCKED"},'
+            b' {"operation": "add", "attribute": "org_status", "value": "LOCKED"},'
+            b' {"operation": "remove", "attribute": "org_revision_scheduled", "value": "x"},'
+            b' {"operation": "add", "attribute": "title", "value": "t", "units": "usr_0_s"}]}')
+        categories = [get_metadata_policy_category(request.obj_type, request.obj_name, attr, unit)
+                      for _, attr, _, unit in request.operations]
+        self.assertEqual(categories, [MetadataPolicyCategory.FOLDER_STATUS,
+                                      MetadataPolicyCategory.FOLDER_STATUS,
+                                      MetadataPolicyCategory.SCHEDULED_ORG_METADATA,
+                                      MetadataPolicyCategory.RESEARCH_USER_METADATA])
+        # Removing the folder status is allowed in the same way as "imeta rm", adding it is not.
+        self.assertIsNone(get_folder_status_modification_error(request.operations[0][0], request.operations[0][3]))
+        self.assertIsNotNone(get_folder_status_modification_error(request.operations[1][0], request.operations[1][3]))
+        # Regular users may not remove scheduling metadata.
+        self.assertFalse(is_scheduled_org_metadata_option_allowed(request.operations[2][0]))
+
+    def test_get_atomic_folder_status_operations_error(self):
+        research = "/tempZone/home/research-a/x"
+        status_rm = ("rm", "org_status", "SUBMITTED", "")
+
+        # A single folder status change is allowed (its validity is checked by the regular policy).
+        self.assertIsNone(get_atomic_folder_status_operations_error(AtomicMetadataRequest("-C", research, [status_rm])))
+        self.assertIsNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-C", "/tempZone/home/deposit-a/x", [status_rm])))
+
+        # Requests without folder status changes are not restricted.
+        self.assertIsNone(get_atomic_folder_status_operations_error(AtomicMetadataRequest("-C", research, [])))
+        self.assertIsNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-C", research, [("add", "title", "t", "usr_0_s"), ("rm", "title", "u", "usr_0_s")])))
+
+        # The status attribute outside research and deposit space is not a folder status.
+        self.assertIsNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-C", "/tempZone/home/vault-a/x", [status_rm, ("add", "a", "v", "")])))
+        self.assertIsNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-u", "researcher", [status_rm, ("add", "a", "v", "")])))
+
+        # A folder status change combined with an operation that is denied, which would otherwise
+        # unlock a submitted folder while it keeps its status.
+        self.assertIsNotNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-C", research, [status_rm, ("add", "org_status", "x", "")])))
+        # The order of the operations does not matter.
+        self.assertIsNotNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-C", research, [("add", "title", "t", "usr_0_s"), status_rm])))
+        # Repeating a folder status removal would perform the transition actions twice.
+        self.assertIsNotNone(get_atomic_folder_status_operations_error(
+            AtomicMetadataRequest("-C", research, [status_rm, status_rm])))
+
+        # Also for requests parsed from the API input.
+        request = get_atomic_metadata_operations(
+            b'{"entity_name": "/tempZone/home/research-a/x", "entity_type": "collection",'
+            b' "operations": [{"operation": "remove", "attribute": "org_status", "value": "SUBMITTED"},'
+            b' {"operation": "add", "attribute": "org_status", "value": "x"}]}\x00')
+        self.assertIsNotNone(get_atomic_folder_status_operations_error(request))
+
     def test_get_atomic_acl_operations_logical_path(self):
         valid = b'{"logical_path": "/tempZone/home/research-a/x", "operations": [{"entity_name": "u", "acl": "own"}]}'
         self.assertEqual(get_atomic_acl_operations_logical_path(valid), "/tempZone/home/research-a/x")
@@ -276,3 +510,28 @@ class PoliciesTest(TestCase):
         self.assertFalse(is_acl_modification_restricted_path("/tempZone/home/rods/x"))
         # Conservative: denied, because the path as given is in research space.
         self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a/../rods"))
+
+    def test_get_cond_input_keys(self):
+        # Stand-in for the condInput (keyValPair_t) structure passed to policy enforcement points.
+        def cond_input(*keys):
+            return SimpleNamespace(len=len(keys), key=list(keys), value=["v"] * len(keys))
+
+        self.assertEqual(get_cond_input_keys(cond_input()), [])
+        self.assertEqual(get_cond_input_keys(cond_input("forceFlag", "metadataIncluded")),
+                         ["forceFlag", "metadataIncluded"])
+
+    def test_get_included_metadata_acl_error(self):
+        # Regular data object operations are allowed.
+        self.assertIsNone(get_included_metadata_acl_error([]))
+        self.assertIsNone(get_included_metadata_acl_error(["forceFlag", "destRescName", "dataSize"]))
+
+        # Operations that include metadata or ACLs ("iput --metadata" / "iput --acl") are not.
+        self.assertEqual(get_included_metadata_acl_error(["metadataIncluded"]),
+                         'Including metadata in data object operations is not allowed')
+        self.assertEqual(get_included_metadata_acl_error(["forceFlag", "aclIncluded"]),
+                         'Including ACLs in data object operations is not allowed')
+        self.assertEqual(get_included_metadata_acl_error(["aclIncluded", "metadataIncluded"]),
+                         'Including metadata and ACLs in data object operations is not allowed')
+
+        # Keywords are case sensitive in iRODS, so other spellings are not recognized by the server either.
+        self.assertIsNone(get_included_metadata_acl_error(["MetadataIncluded", "aclincluded"]))

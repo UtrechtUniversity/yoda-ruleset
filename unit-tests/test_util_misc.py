@@ -10,7 +10,7 @@ from unittest import TestCase
 
 sys.path.append('../util')
 
-from misc import check_data_package_system_avus, escape, human_readable_size, is_valid_uuid, last_run_time_acceptable, remove_empty_objects, split_string_list_by_total_length
+from misc import check_data_package_system_avus, escape, human_readable_size, is_valid_uuid, last_run_time_acceptable, remove_empty_objects, split_string_list_by_total_length, sql_like_match
 
 # AVs of a successfully published data package, that is the first version of the package
 avs_success_data_package = {
@@ -281,3 +281,21 @@ class UtilMiscTest(TestCase):
         self.assertFalse(is_valid_uuid("not-a-uuid"))
         self.assertFalse(is_valid_uuid("f47ac10b58cc4372a5670e02b2c3d479"))
         self.assertFalse(is_valid_uuid(None))
+
+    def test_sql_like_match(self):
+        self.assertTrue(sql_like_match("LOCKED", "LOCKED"))
+        self.assertFalse(sql_like_match("LOCKED", "LOCKEDX"))
+        self.assertFalse(sql_like_match("locked", "LOCKED"))
+        self.assertTrue(sql_like_match("%", ""))
+        self.assertTrue(sql_like_match("%", "SUBMITTED"))
+        self.assertTrue(sql_like_match("%MIT%", "SUBMITTED"))
+        self.assertTrue(sql_like_match("L_CKED", "LOCKED"))
+        self.assertFalse(sql_like_match("L_CKED", "LCKED"))
+        # Regular expression characters are matched literally.
+        self.assertTrue(sql_like_match("A.*B", "A.*B"))
+        self.assertFalse(sql_like_match("A.*B", "AxxB"))
+        # Escaped wildcards are matched literally.
+        self.assertTrue(sql_like_match("100\\%", "100%"))
+        self.assertFalse(sql_like_match("100\\%", "1000"))
+        self.assertTrue(sql_like_match("a\\_b", "a_b"))
+        self.assertFalse(sql_like_match("a\\_b", "axb"))
