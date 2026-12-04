@@ -15,7 +15,7 @@ sys.path.append('..')
 for _irods_module in ('genquery', 'session_vars', 'irods_types'):
     sys.modules.setdefault(_irods_module, MagicMock())
 
-from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_atomic_acl_operations_logical_path, get_session_refusal_reason, is_acl_modification_restricted_path, is_forwarded_pam_auth_request, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
+from policies_utils import _is_safe_genquery_inp, check_anonymous_access_allowed, check_max_connections_exceeded, format_client_description, get_atomic_acl_operations_logical_path, get_session_refusal_reason, is_acl_modification_restricted_path, is_forwarded_pam_auth_request, is_portal_partial_upload, should_resource_be_replication_exempt, should_resource_trigger_policies, should_transition_submitted_to_accepted_immediately  # noqa: E402
 from util import config  # noqa: E402
 
 
@@ -276,3 +276,13 @@ class PoliciesTest(TestCase):
         self.assertFalse(is_acl_modification_restricted_path("/tempZone/home/rods/x"))
         # Conservative: denied, because the path as given is in research space.
         self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a/../rods"))
+
+    def test_is_portal_partial_upload(self):
+        portal = {'option': 'yoda-portal'}
+        self.assertTrue(is_portal_partial_upload("/tempZone/home/research-a/big.bin.part", portal))
+        self.assertFalse(is_portal_partial_upload("/tempZone/home/research-a/big.bin", portal))
+        self.assertFalse(is_portal_partial_upload("/tempZone/home/research-a/big.part.bin", portal))
+        # Other clients writing a file that happens to end in .part still get a checksum.
+        self.assertFalse(is_portal_partial_upload("/tempZone/home/research-a/big.bin.part", {'option': 'iput'}))
+        self.assertFalse(is_portal_partial_upload("/tempZone/home/research-a/big.bin.part", {'option': ''}))
+        self.assertFalse(is_portal_partial_upload("/tempZone/home/research-a/big.bin.part", {}))
