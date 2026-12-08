@@ -588,11 +588,11 @@ def api_datarequest_resubmission_id_get(ctx: rule.Context, request_id: str) -> a
     coll_path = list(Query(ctx,
                            ['COLL_NAME'],
                            t("COLL_PARENT_NAME = '/{user.zone(ctx)}/{DRCOLLECTION}' AND DATA_NAME = '{DATAREQUEST + JSON_EXT}' AND META_DATA_ATTR_NAME = 'previous_request_id' AND META_DATA_ATTR_VALUE in '{request_id}'"),
-                           output=AS_DICT, parser=Parser.GENQUERY2))
+                           output=AS_LIST, limit=2, parser=Parser.GENQUERY2))
     if len(coll_path) == 1:
         # We're extracting the request ID from the pathname of the collection as that's the most
         # straightforward way of getting it, and is also stable.
-        return coll_path[0]['COLL_NAME'].split("/")[-1]
+        return coll_path[0][0].split("/")[-1]
     else:
         return api.Error("metadata_read_error", f"Not exactly 1 match for when searching for data requests with previous_request_id = {request_id}")
 
