@@ -50,7 +50,7 @@ def api_deposit_copy_data_package(ctx: rule.Context, reference: str, deposit_gro
         ctx,
         "COLL_NAME",
         t("META_COLL_ATTR_NAME = '{constants.DATA_PACKAGE_REFERENCE}' and META_COLL_ATTR_VALUE = '{reference}'"),
-        output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2
+        output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2
     )
     for row in iter:
         coll_data_package = row[0]

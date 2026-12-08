@@ -608,10 +608,12 @@ def api_vault_system_metadata(ctx: rule.Context, coll: str) -> api.Result:
     system_metadata["Data Package Size"] = f"{data_count} files, {collection_count} folders, total of {size_readable}"
 
     # Modified date, landing page URL, data package reference, persistent identifier EPIC
+    # Limit is higher than strictly needed, so that it can accommodate e.g. adding a new
+    # attribute to the query.
     iter = list(genquery.Query(ctx,
                                "distinct META_COLL_ATTR_VALUE, META_COLL_ATTR_NAME",
                                t("COLL_NAME = '{coll}' AND META_COLL_ATTR_NAME IN ('org_publication_lastModifiedDateTime', 'org_publication_landingPageUrl', '{constants.DATA_PACKAGE_REFERENCE}', 'org_epic_pid', 'org_epic_url')"),
-                               output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2))
+                               output=genquery.AS_LIST, limit=100, parser=genquery.Parser.GENQUERY2))
 
     landinpage_url = ""
     data_package_reference = ""
@@ -838,7 +840,7 @@ def api_vault_get_package_by_reference(ctx: rule.Context, reference: str) -> api
         ctx,
         "COLL_NAME",
         t("META_COLL_ATTR_NAME = '{constants.DATA_PACKAGE_REFERENCE}' and META_COLL_ATTR_VALUE = '{reference}'"),
-        output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2
+        output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2
     )
     for row in iter:
         data_package = row[0]

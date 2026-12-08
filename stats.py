@@ -124,7 +124,7 @@ def api_resource_full_year_differentiated_group_storage(ctx: rule.Context, group
         "META_USER_ATTR_NAME, META_USER_ATTR_VALUE",
         t("USER_NAME = '{group_name}' AND META_USER_ATTR_NAME like '{constants.UUMETADATAGROUPSTORAGETOTALS}%%' AND USER_TYPE = 'rodsgroup'"),
         order_by="META_USER_ATTR_NAME desc",
-        output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2
+        output=genquery.AS_LIST, limit=constants.MAX_QUERY_LIMIT, parser=genquery.Parser.GENQUERY2
     )
     for row in iter:
         # 2022_01_15
