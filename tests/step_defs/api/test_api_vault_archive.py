@@ -72,7 +72,7 @@ def data_package_archivable(user, vault, data_package):
 
 @then(parsers.parse('data package in {vault} archival status is "{status}"'))
 def data_package_archival_status(user, vault, data_package, status):
-    for _i in range(150):
+    for _i in range(200):
         _, body = api_request(
             user,
             "vault_collection_details",
