@@ -11,6 +11,7 @@ from typing import Iterable, List, Tuple
 import genquery
 import irods_types
 
+import constants
 import data_object
 import misc
 import msi
@@ -61,7 +62,7 @@ def is_empty(ctx: rule.Context, path: str) -> bool:
     return len(list(genquery.Query(
                     ctx, "DATA_ID",
                     f"COLL_NAME = '{path}' OR COLL_NAME like '{path}/%'",
-                    output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2))) == 0
+                    output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2))) == 0
 
 
 def size(ctx: rule.Context, path: str) -> int:
@@ -105,7 +106,7 @@ def collection_count(ctx: rule.Context, path: str, recursive: bool = True) -> in
     data = list(genquery.Query(ctx, "count(distinct COLL_ID)",
                                f"COLL_NAME like '{escaped_path}/%'" if recursive else
                                f"COLL_PARENT_NAME = '{escaped_path}' AND COLL_NAME like '{escaped_path}/%'",
-                               output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2))[0][0]
+                               output=genquery.AS_LIST, limit=1, parser=genquery.Parser.GENQUERY2))[0][0]
     return int(data)
 
 
@@ -129,7 +130,7 @@ def subcollections(ctx: rule.Context, path: str, recursive: bool = False) -> Ite
                                    ctx, "distinct COLL_NAME",
                                    f"COLL_PARENT_NAME = '{path}' OR COLL_PARENT_NAME like '{path}/%'" if recursive else
                                    f"COLL_PARENT_NAME = '{path}'",
-                                   output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2)))
+                                   output=genquery.AS_LIST, limit=constants.MAX_QUERY_LIMIT, parser=genquery.Parser.GENQUERY2)))
 
 
 def data_objects(ctx: rule.Context, path: str, recursive: bool = False) -> Iterable:
@@ -156,7 +157,7 @@ def data_objects(ctx: rule.Context, path: str, recursive: bool = False) -> Itera
                                  ctx, "distinct COLL_NAME, DATA_NAME",
                                  f"COLL_NAME = '{path}' OR COLL_NAME like '{path}/%'" if recursive else
                                  f"COLL_NAME = '{path}'",
-                                 output=genquery.AS_LIST, parser=genquery.Parser.GENQUERY2)))
+                                 output=genquery.AS_LIST, limit=constants.MAX_QUERY_LIMIT, parser=genquery.Parser.GENQUERY2)))
 
 
 def create(ctx: rule.Context, path: str, entire_tree: str = '') -> None:
