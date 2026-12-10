@@ -511,6 +511,33 @@ def pep_api_replica_truncate_pre(ctx: rule.Context,
                           str(data_obj_inp.objPath))
 
 
+@policy.require()
+def pep_api_touch_pre(ctx: rule.Context,
+                      instance_name: str,
+                      rs_comm: object,
+                      json_input: object) -> policy.Succeed | policy.Fail:
+    log.debug(ctx, 'pep_api_touch_pre')
+
+    try:
+        raw_input = bytes(json_input.get_bytes()) if json_input is not None else b''
+    except Exception:
+        raw_input = b''
+
+    path = get_touch_logical_path(raw_input)
+    if path is None:
+        # Deny requests we cannot inspect, rather than letting them through unchecked.
+        return policy.fail('Could not parse touch input')
+
+    if not pathutil.is_canonical_logical_path(path):
+        # The policy checks are based on the logical path, so non-canonical spellings
+        # of a path could be used to bypass them.
+        return policy.fail(f'Touch not allowed for non-canonical path <{path}>')
+
+    # Touch can create a new (empty) data object, so only allow it in locations
+    # where the user is allowed to create data objects.
+    return can_data_create(ctx, user.user_and_zone(ctx), path)
+
+
 # Disabled: caught by acDataDeletePolicy
 # @policy.require()
 # def pep_api_data_obj_unlink_pre(ctx, instance_name, rs_comm, data_obj_unlink_inp):

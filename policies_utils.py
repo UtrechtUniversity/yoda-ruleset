@@ -614,6 +614,32 @@ def get_atomic_acl_operations_logical_path(json_input: bytes) -> Optional[str]:
     return logical_path
 
 
+def get_touch_logical_path(json_input: bytes) -> Optional[str]:
+    """Extract the logical path from the input of the touch API.
+
+    The input of the touch API (rc_touch, API number 20007) is a JSON object with a
+    "logical_path" string and an optional "options" object. The client library
+    includes the terminating NUL byte in the buffer.
+
+    :param json_input: Raw input buffer of the API request
+
+    :returns: Logical path, or None if the input could not be parsed
+    """
+    try:
+        data = orjson.loads(json_input.rstrip(b'\x00').decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    logical_path = data.get('logical_path')
+    if not isinstance(logical_path, str):
+        return None
+
+    return logical_path
+
+
 def is_acl_modification_restricted_path(path: str) -> bool:
     """Check whether ACL modifications by regular users are prohibited on a path.
 
