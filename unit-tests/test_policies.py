@@ -511,6 +511,15 @@ class PoliciesTest(TestCase):
         self.assertIsNone(get_atomic_acl_operations_logical_path(b'{"logical_path": 42}'))
         self.assertIsNone(get_atomic_acl_operations_logical_path(b'\xff\xfe'))
 
+    def test_get_touch_logical_path(self):
+        self.assertEqual(get_touch_logical_path(b'{"logical_path": "/tempZone/home/research-a/x"}'), "/tempZone/home/research-a/x")
+        self.assertIsNone(get_touch_logical_path(b''))
+        self.assertIsNone(get_touch_logical_path(b'not json'))
+        self.assertIsNone(get_touch_logical_path(b'[]'))
+        self.assertIsNone(get_touch_logical_path(b'{"options": {}}'))
+        self.assertIsNone(get_touch_logical_path(b'{"logical_path": 42}'))
+        self.assertIsNone(get_touch_logical_path(b'\xff\xfe'))
+
     def test_is_acl_modification_restricted_path(self):
         self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a"))
         self.assertTrue(is_acl_modification_restricted_path("/tempZone/home/research-a/x/y"))
