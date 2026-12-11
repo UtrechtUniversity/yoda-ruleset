@@ -9,7 +9,6 @@ import re
 from typing import Any, Optional
 
 import genquery
-import orjson
 import session_vars
 
 import admin
@@ -1329,12 +1328,12 @@ def get_auth_request_data(request: object) -> Tuple[Optional[str], Optional[str]
               operation can also be None individually if we cannot determine them.
     """
     try:
-        request_json = orjson.loads(bytes(request.get_bytes()).decode('utf-8'))
+        request_json = jsonutil.fast_parse(bytes(request.get_bytes()).decode('utf-8'))
         user_name = request_json['user_name']
         zone_name = request_json['zone_name']
         scheme = request_json.get('scheme')
         operation = request_json.get('next_operation')
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (jsonutil.ParseError, ValueError, KeyError, TypeError, AttributeError):
         return (None, None, None, None)
 
     if not isinstance(user_name, str) or not isinstance(zone_name, str):
