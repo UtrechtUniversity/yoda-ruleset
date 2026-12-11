@@ -18,6 +18,6 @@ psutil==6.1.1
 iteration_utilities==0.13.0
 sqlcipher3-binary==0.5.4
 coverage==7.8.0
-orjson==3.10.18
+meteorjson==3.13.0; python_version >= "3.10"
 tstrings-backport==0.1.5
 certifi==2026.10.23

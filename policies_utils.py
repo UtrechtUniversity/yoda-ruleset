@@ -9,10 +9,8 @@ import re
 from enum import Enum
 from typing import List, NamedTuple, Optional, Set, Tuple
 
-import orjson
-
 from config import Config, config
-from util import constants, misc, pathutil, rule, user, yoda_names
+from util import constants, jsonutil, misc, pathutil, rule, user, yoda_names
 from util.genquery_col_constants import *
 
 
@@ -515,8 +513,8 @@ def get_atomic_metadata_operations(json_input: bytes) -> Optional[AtomicMetadata
     :returns: Parsed request, or None if the input could not be parsed or is not valid
     """
     try:
-        data = orjson.loads(json_input.rstrip(b'\x00').decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
+        data = jsonutil.fast_parse(json_input.rstrip(b'\x00').decode('utf-8'))
+    except (jsonutil.ParseError, UnicodeDecodeError):
         return None
 
     if not isinstance(data, dict):
@@ -600,8 +598,8 @@ def get_atomic_acl_operations_logical_path(json_input: bytes) -> Optional[str]:
     :returns: Logical path, or None if the input could not be parsed
     """
     try:
-        data = orjson.loads(json_input.rstrip(b'\x00').decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
+        data = jsonutil.fast_parse(json_input.rstrip(b'\x00').decode('utf-8'))
+    except (jsonutil.ParseError, UnicodeDecodeError):
         return None
 
     if not isinstance(data, dict):
