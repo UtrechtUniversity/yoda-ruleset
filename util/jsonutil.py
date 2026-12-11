@@ -4,10 +4,11 @@ __copyright__ = 'Copyright (c) 2019-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import json
+import sys
 from collections import OrderedDict
+from typing import Union
 
 import jsonavu
-import orjson
 
 import avu
 import data_object
@@ -16,27 +17,40 @@ import log
 import msi
 import rule
 
+# Use the fast meteorjson library (a maintained, drop-in fork of orjson) where
+# available. It does not support Python 3.9, so fall back to the standard
+# library json module there.
+if sys.version_info >= (3, 10):
+    import meteorjson
+else:
+    meteorjson = None
+
 
 class ParseError(error.UUError):
     """Exception for unparsable JSON text."""
 
 
-def fast_parse(input: bytes) -> dict:
+def fast_parse(input: Union[bytes, str]) -> dict:
     """Parse binary JSON data into a dictionary. For most purposes, this
        should be equivalent to the regular parse function, since
        dictionaries preserve order in Python 3.7+. Only the
        specific functions of OrderedDict like move_to_end are
        not available.
 
-    :param input: binary data to parse
+    :param input: binary (UTF-8) or string data to parse
 
     :raises ParseError: JSON file format error
 
     :returns: JSON data as dictionary
     """
     try:
-        return orjson.loads(input)
-    except orjson.JSONDecodeError:
+        if meteorjson is not None:
+            return meteorjson.loads(input)
+        else:
+            return json.loads(input)
+    except ValueError:
+        # Covers JSONDecodeError of both libraries, as well as
+        # UnicodeDecodeError for invalid binary input.
         raise ParseError('JSON file format error')
 
 
@@ -65,7 +79,11 @@ def fast_dump(input: dict) -> str:
 
     :returns: JSON data in string format
     """
-    return orjson.dumps(input).decode("utf-8")
+    if meteorjson is not None:
+        return meteorjson.dumps(input).decode("utf-8")
+    else:
+        # Match meteorjson output: compact, without escaping non-ASCII characters.
+        return json.dumps(input, ensure_ascii=False, separators=(',', ':'))
 
 
 def dump(data: dict, **options: int) -> str:
