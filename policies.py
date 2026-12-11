@@ -9,7 +9,7 @@ import re
 from typing import Any, Optional
 
 import genquery
-import orjson
+import meteorjson as orjson
 import session_vars
 
 import admin

@@ -9,7 +9,7 @@ import re
 from enum import Enum
 from typing import List, NamedTuple, Optional, Set, Tuple
 
-import orjson
+import meteorjson as orjson
 
 from config import Config, config
 from util import constants, misc, pathutil, rule, user, yoda_names

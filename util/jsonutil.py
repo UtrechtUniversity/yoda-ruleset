@@ -7,7 +7,7 @@ import json
 from collections import OrderedDict
 
 import jsonavu
-import orjson
+import meteorjson as orjson
 
 import avu
 import data_object
