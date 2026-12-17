@@ -42,7 +42,7 @@ def generate_random_id(ctx: rule.Context) -> str:
     return ''.join(random.choice(characters) for x in range(10))
 
 
-def set(ctx: rule.Context, actor: str, receiver: str, target: str, message: str) -> None:
+def set(ctx: rule.Context, actor: str, receiver: str, target: str, message: str, title: str = "", doi: str = "") -> None:
     """Set user notification and send mail notification when configured.
 
     :param ctx:      Combined type of a callback and rei struct
@@ -50,6 +50,8 @@ def set(ctx: rule.Context, actor: str, receiver: str, target: str, message: str)
     :param receiver: Receiving user of notification message
     :param target:   Target path of the notification
     :param message:  Notification message for user
+    :param title:    Title of publication for notifications regarding publications
+    :param doi:      DOI of publication for notifications regarding publications
     """
     if user.exists(ctx, receiver):
         identifier = generate_random_id(ctx)
@@ -61,7 +63,10 @@ def set(ctx: rule.Context, actor: str, receiver: str, target: str, message: str)
         receiver = user.from_str(ctx, receiver)[0]
         mail_notifications = settings.load(ctx, 'mail_notifications', username=receiver)
         if mail_notifications == "IMMEDIATE":
-            send_notification(ctx, receiver, actor, message)
+            if not title and not doi:
+                send_notification(ctx, receiver, actor, message)
+            else:
+                send_publication_notification(ctx, receiver, actor, message, title, doi)
 
 
 @api.make()
@@ -187,6 +192,22 @@ def send_notification(ctx: rule.Context, to: str, actor: str, message: str) -> a
                      subject=f'[Yoda] {message}',
                      body=f"""
 You received a new notification: {message}
+
+Login to view all your notifications: https://{config.yoda_portal_fqdn}/user/notifications
+If you do not want to receive these emails, you can change your notification preferences here: https://{config.yoda_portal_fqdn}/user/settings
+
+Best regards,
+Yoda system
+""")
+
+
+def send_publication_notification(ctx: rule.Context, to: str, actor: str, message: str, title: str, doi: str) -> api.Result:
+    return mail.send(ctx,
+                     to=to,
+                     actor=actor,
+                     subject=f'[Yoda] {message}',
+                     body=f"""
+Data package with title '{title}' was successfully published with DOI: {doi}.
 
 Login to view all your notifications: https://{config.yoda_portal_fqdn}/user/notifications
 If you do not want to receive these emails, you can change your notification preferences here: https://{config.yoda_portal_fqdn}/user/settings
