@@ -118,9 +118,11 @@ def post_status_transition(ctx: rule.Context,
         # Send notifications to submitter and approver.
         submitter = vault.get_submitter(ctx, path)
         approver = vault.get_approver(ctx, path)
+        title = vault.get_title(ctx, path)
+        doi = vault.get_doi(ctx, path)
         message = "Data package published"
-        notifications.set(ctx, actor, submitter, path, message)
-        notifications.set(ctx, actor, approver, path, message)
+        notifications.set(ctx, actor, submitter, path, message, title, doi)
+        notifications.set(ctx, actor, approver, path, message, title, doi)
 
     elif status is constants.vault_package_state.PENDING_DEPUBLICATION:
         provenance.log_action(ctx, actor, path, "requested depublication")
