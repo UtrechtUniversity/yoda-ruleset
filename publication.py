@@ -124,6 +124,27 @@ def generate_combi_json(ctx: rule.Context, publication_config: dict, publication
 
     metadata = jsonutil.read(ctx, metadata_json_path)
 
+    base_resource = {
+        'Relation_Type': 'IsVersionOf',
+        'Persistent_Identifier': {
+            'Identifier_Scheme': 'DOI',
+            'Identifier': publication_state.get('baseDOI', '')
+        }
+    }
+
+    try:
+        if metadata['Related_Resource']:
+            # Check if "IsVersionOf" already exists in the Related_Resource and
+            # check if BaseDOI is already added as "IsVersionOf" resource
+            is_version_exists = [v for v in metadata['Related_Resource']
+                                 if v['Relation_Type'] == "IsVersionOf"
+                                 if v['Persistent_Identifier']['Identifier'] == publication_state.get('baseDOI', '')]
+            if not is_version_exists:
+                metadata['Related_Resource'].append(base_resource)
+    except KeyError:
+        # Add Related Resource
+        metadata['Related_Resource'] = [base_resource]
+
     # Add system metadata.
     metadata['System'] = {
         'Last_Modified_Date': last_modified_date,
@@ -1614,7 +1635,12 @@ def update_publication(ctx: rule.Context,
     if verbose:
         log.write(ctx, "Generating combi JSON.")
     try:
-        generate_combi_json(ctx, publication_config, publication_state)
+        # If vault package is published, generate combi JSON, else
+        # generate system JSON
+        if vault_status == str(constants.vault_package_state.DEPUBLISHED):
+            generate_system_json(ctx, publication_state)
+        else:
+            generate_combi_json(ctx, publication_config, publication_state)
     except Exception:
         log.write(ctx, "Exception while generating combi JSON after metadata update: " + format_exc())
         publication_state["status"] = constants.publication_status.UNRECOVERABLE
@@ -1628,7 +1654,8 @@ def update_publication(ctx: rule.Context,
         # Generate DataCite JSON
         log.write(ctx, f'Update datacite for package {vault_package}')
         try:
-            generate_datacite_json(ctx, publication_state)
+            if vault_status != str(constants.vault_package_state.DEPUBLISHED):
+                generate_datacite_json(ctx, publication_state)
         except Exception:
             log.write(ctx, "Exception while generating DataCite JSON after metadata update: " + format_exc())
             publication_state["status"] = constants.publication_status.UNRECOVERABLE
@@ -1642,9 +1669,10 @@ def update_publication(ctx: rule.Context,
         if verbose:
             log.write(ctx, "Uploading metadata to Datacite.")
         try:
-            post_metadata_to_datacite(ctx, publication_state, publication_state["versionDOI"], 'put')
-            if update_base_doi:
-                post_metadata_to_datacite(ctx, publication_state, publication_state["baseDOI"], 'put', base_doi=True)
+            if vault_status != str(constants.vault_package_state.DEPUBLISHED):
+                post_metadata_to_datacite(ctx, publication_state, publication_state["versionDOI"], 'put')
+                if update_base_doi:
+                    post_metadata_to_datacite(ctx, publication_state, publication_state["baseDOI"], 'put', base_doi=True)
             if 'previous_version' in publication_state:
                 previous_vault_package = publication_state["previous_version"]
                 previous_publication_state = get_publication_state(ctx, previous_vault_package)
@@ -1664,7 +1692,10 @@ def update_publication(ctx: rule.Context,
         # Create landing page
         log.write(ctx, f'Update landing page for package {vault_package}')
         try:
-            generate_landing_page(ctx, publication_state, "publish")
+            if vault_status == str(constants.vault_package_state.DEPUBLISHED):
+                generate_landing_page(ctx, publication_state, "depublish")
+            else:
+                generate_landing_page(ctx, publication_state, "publish")
         except Exception:
             log.write(ctx, "Exception while updating landing page after metadata update: " + format_exc())
             publication_state["status"] = constants.publication_status.UNRECOVERABLE
@@ -1914,41 +1945,55 @@ def update_previous_version_metadata(ctx: rule.Context, publication_state: dict,
     :param doi:  Version DOI of the new publication
 
     """
+    # Check the vault status
+    vault_status = vault.get_coll_vault_status(ctx, publication_state["vaultPackage"]).value
 
-    from requests.exceptions import ReadTimeout
+    # Read combi JSON
+    if vault_status == str(constants.vault_package_state.DEPUBLISHED):
+        log.write(ctx, "The vault data package is depublished.")
+        return
 
-    datacite_json_path = publication_state["dataCiteJsonPath"]
-    datacite_json = data_object.read(ctx, datacite_json_path)
+    combi_json_path = publication_state["combiJsonPath"]
+    combi_json = data_object.read(ctx, combi_json_path)
+    combi_data = json.loads(combi_json)
 
-    data = json.loads(datacite_json)
-    attributes = data['data']['attributes']
-    related = attributes['relatedIdentifiers']
+    related_resource = {
+        'Relation_Type': 'IsPreviousVersionOf',
+        'Persistent_Identifier':
+            {
+                'Identifier_Scheme': 'DOI',
+                'Identifier': doi
+            }
+    }
 
-    # Add "IsPreviousVersionOf" entry to previous version to create
-    # linked list for dataCite metadata.
-    related.append({
-        'relatedIdentifier': doi,
-        'relatedIdentifierType': 'DOI',
-        'relationType': 'IsPreviousVersionOf'
-    })
+    if combi_data['Related_Resource']:
+        # Check if "IsPreviousVersionOf" already exists in the Related_Resource and
+        # check if linked versionDOI is already added as "IsPreviousVersionOf" resource
+        is_prev_version_exists = [v for v in combi_data['Related_Resource']
+                                  if v['Relation_Type'] == "IsPreviousVersionOf"
+                                  if v['Persistent_Identifier']['Identifier'] == doi]
+        if not is_prev_version_exists:
+            combi_data['Related_Resource'].append(related_resource)
 
-    attributes['relatedIdentifiers'] = related
-    datacite_json = json.dumps(data)
+        data_object.write(ctx, combi_json_path, jsonutil.dump(combi_data))
+
+    # Generate DataCite JSON
+    generate_datacite_json(ctx, publication_state)
+
+    # Post DataCite JSON
     try:
-        response = datacite.metadata_put(publication_state['versionDOI'], datacite_json)
+        post_metadata_to_datacite(ctx, publication_state, publication_state['versionDOI'], 'put')
+    except Exception:
+        log.write(ctx, "update_previous_version_metadata: Error while posting metadata to DataCite.")
 
-        http_code = response.status_code
+    # Post to OAI-PMH server for metadata harvesting
+    publication_config = get_publication_config(ctx)
+    random_id = publication_state["randomId"]
 
-        if http_code == 200:
-            publication_state["dataCiteMetadataPosted"] = "yes"
-        elif http_code in [401, 403, 500, 503, 504]:
-            # Unauthorized, Forbidden, Precondition failed, Internal Server Error
-            log.write(ctx, f"post_metadata_to_datacite: HTTP code {http_code} received. Operation will be retried later. {datacite.get_errors(response.json())}")
-        else:
-            log.write(ctx, f"post_metadata_to_datacite: HTTP code {http_code} received. Unrecoverable error. {datacite.get_errors(response.json())}")
-    except ReadTimeout:
-        # DataCite timeout.
-        log.write(ctx, "post_metadata_to_datacite: DataCite timeout received. Operation will be retried later.")
+    try:
+        copy_metadata_to_moai(ctx, random_id, publication_config, publication_state)
+    except Exception:
+        log.write(ctx, "update_previous_version_metadata: Error while copying metadata to MOAI.")
 
 
 """Rule interface for processing publication of a vault package."""

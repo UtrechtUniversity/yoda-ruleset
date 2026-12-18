@@ -456,19 +456,6 @@ def get_related_resources(combi: dict) -> List:
             except KeyError:
                 pass
 
-    # Link this version DOI to its base DOI, if it has one.
-    system_config = combi.get('System', {})
-    base_doi = system_config.get('Base_DOI')
-    pid_config = system_config.get('Persistent_Identifier_Datapackage', {})
-    version_doi = pid_config.get('Identifier')
-
-    if base_doi and version_doi and base_doi != version_doi:
-        related_dps.append({
-            'relatedIdentifier': base_doi,
-            'relatedIdentifierType': 'DOI',
-            'relationType': 'IsVersionOf'
-        })
-
     return related_dps
 
 
