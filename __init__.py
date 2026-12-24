@@ -57,6 +57,7 @@ from settings                 import *
 from stats                    import *
 from vault                    import *
 from vault_deaccession        import *
+from vault_doi_reservation    import *
 from epic                     import *
 
 # Rules for handling multi-part API requests (see util/api.py).

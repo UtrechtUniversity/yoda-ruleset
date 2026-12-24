@@ -5,6 +5,7 @@ __copyright__ = 'Copyright (c) 2019-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import base64
+import html
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from dateutil import parser
 from tstrings import t
 
 import admin
+import datacite
 import folder
 import groups
 import meta
@@ -57,20 +59,39 @@ __all__ = ['api_vault_submit',
 
 
 @api.make()
-def api_vault_submit(ctx: rule.Context, coll: str, previous_version: Optional[str] = None) -> api.Result:
+def api_vault_submit(ctx: rule.Context, coll: str, previous_version: Optional[str] = None, reserved_doi: Optional[str] = None) -> api.Result:
     """Submit data package for publication.
 
     :param ctx:              Combined type of a callback and rei struct
     :param coll:             Collection of data package to submit
     :param previous_version: Path to previous version of data package in the vault
+    :param reserved_doi:     DOI reserved on the user's account, to use as version DOI
 
     :returns: API status
     """
+    from requests.exceptions import RequestException
+
     space, _, _, _ = pathutil.info(coll)
     if space is not pathutil.Space.VAULT:
         return api.Error('invalid_path', 'Invalid vault path.')
 
-    ret = vault_request_status_transitions(ctx, coll, constants.vault_package_state.SUBMITTED_FOR_PUBLICATION, previous_version)
+    if reserved_doi:
+        reservations = [a.v for a in avu.of_user(ctx, user.name(ctx)) if a.a.startswith(constants.DOI_RESERVATION_PREFIX)]
+        if reserved_doi not in reservations:
+            return api.Error('doi_not_reserved', 'This DOI is not reserved on your account.')
+
+        # The draft created at reservation must still exist; once published (findable), a DOI can't be used again.
+        not_reachable = 'DataCite is not reachable right now. The data package has not been submitted, please try again later.'
+        try:
+            response = datacite.metadata_get(reserved_doi, timeout=constants.DATACITE_PORTAL_TIMEOUT)
+        except RequestException:
+            return api.Error('datacite_error', not_reachable)
+        if response.status_code not in [200, 404]:
+            return api.Error('datacite_error', not_reachable)
+        if not datacite.is_draft(response):
+            return api.Error('doi_not_draft', 'This DOI is not a reserved draft at DataCite.')
+
+    ret = vault_request_status_transitions(ctx, coll, constants.vault_package_state.SUBMITTED_FOR_PUBLICATION, previous_version, reserved_doi)
 
     if ret[0] == '':
         log.write(ctx, 'api_vault_submit: iiAdminVaultActions')
@@ -612,9 +633,10 @@ def api_vault_system_metadata(ctx: rule.Context, coll: str) -> api.Result:
     # attribute to the query.
     iter = list(genquery.Query(ctx,
                                "distinct META_COLL_ATTR_VALUE, META_COLL_ATTR_NAME",
-                               t("COLL_NAME = '{coll}' AND META_COLL_ATTR_NAME IN ('org_publication_lastModifiedDateTime', 'org_publication_landingPageUrl', '{constants.DATA_PACKAGE_REFERENCE}', 'org_epic_pid', 'org_epic_url')"),
+                               t("COLL_NAME = '{coll}' AND META_COLL_ATTR_NAME IN ('org_publication_lastModifiedDateTime', 'org_publication_landingPageUrl', '{constants.DATA_PACKAGE_REFERENCE}', 'org_epic_pid', 'org_epic_url', 'org_publication_reservedDOI')"),
                                output=genquery.AS_LIST, limit=100, parser=genquery.Parser.GENQUERY2))
 
+    reserved_doi = ""
     landinpage_url = ""
     data_package_reference = ""
     package_epic_pid = ""
@@ -634,6 +656,14 @@ def api_vault_system_metadata(ctx: rule.Context, coll: str) -> api.Result:
             package_epic_pid = row[0]
         elif row[1] == 'org_epic_url':
             package_epic_url = row[0]
+        elif row[1] == 'org_publication_reservedDOI':
+            reserved_doi = row[0]
+
+    # A reserved DOI becomes the version DOI at publication, so only show it while the package waits for that.
+    waiting = [constants.vault_package_state.SUBMITTED_FOR_PUBLICATION,
+               constants.vault_package_state.APPROVED_FOR_PUBLICATION]
+    if reserved_doi and get_coll_vault_status(ctx, coll) in waiting:
+        system_metadata["Reserved DOI"] = html.escape(reserved_doi)
 
     if package_epic_pid:
         if package_epic_url:
@@ -1379,8 +1409,8 @@ def rule_vault_grant_readers_vault_access(ctx: rule.Context, dry_run: str, verbo
     return '0' if no_errors else '1'
 
 
-@rule.make(inputs=[0, 1, 2, 3], outputs=[4, 5])
-def rule_vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_status: str, actor: str, previous_version: str) -> str:
+@rule.make(inputs=[0, 1, 2, 3, 4], outputs=[5, 6])
+def rule_vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_status: str, actor: str, previous_version: str, reserved_doi: str) -> str:
     """Rule interface for processing vault status transition request.
 
     :param ctx:              Combined type of a callback and rei struct
@@ -1388,15 +1418,16 @@ def rule_vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll
     :param new_coll_status:  New vault package status
     :param actor:            Actor of the status change
     :param previous_version: Path to previous version of data package in the vault
+    :param reserved_doi:     DOI reserved by the actor, to use as version DOI
 
     :return: Dict with status and statusinfo.
     """
-    vault_process_status_transitions(ctx, coll, new_coll_status, actor, previous_version)
+    vault_process_status_transitions(ctx, coll, new_coll_status, actor, previous_version, reserved_doi)
 
     return 'Success'
 
 
-def vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_status: str, actor: str, previous_version: str) -> List:
+def vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_status: str, actor: str, previous_version: str, reserved_doi: str) -> List:
     """Processing vault status transition request.
 
     :param ctx:              Combined type of a callback and rei struct
@@ -1404,6 +1435,7 @@ def vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_stat
     :param new_coll_status:  New vault package status
     :param actor:            Actor of the status change
     :param previous_version: Path to previous version of data package in the vault
+    :param reserved_doi:     DOI reserved by the actor, to use as version DOI
 
     :return: List with status and statusinfo
     """
@@ -1421,6 +1453,9 @@ def vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_stat
     try:
         if previous_version:
             avu.set_on_coll(ctx, coll, "org_publication_previous_version", previous_version)
+
+        if reserved_doi:
+            avu.set_on_coll(ctx, coll, "org_publication_reservedDOI", reserved_doi)
 
         avu.set_on_coll(ctx, coll, constants.IIVAULTSTATUSATTRNAME, new_coll_status)
         return ['Success', '']
@@ -1459,13 +1494,14 @@ def vault_process_status_transitions(ctx: rule.Context, coll: str, new_coll_stat
     return ['Success', '']
 
 
-def vault_request_status_transitions(ctx: rule.Context, coll: str, new_vault_status: str, previous_version: str | None = None) -> List:
+def vault_request_status_transitions(ctx: rule.Context, coll: str, new_vault_status: str, previous_version: str | None = None, reserved_doi: str | None = None) -> List:
     """Request vault status transition action.
 
     :param ctx:              Combined type of a callback and rei struct
     :param coll:             Vault package to be changed of status in publication cycle
     :param new_vault_status: New vault status
     :param previous_version: Path to previous version of data package in the vault
+    :param reserved_doi:     DOI reserved by the actor, to use as version DOI
 
     :return: List with status and statusinfo
     """
@@ -1535,7 +1571,7 @@ def vault_request_status_transitions(ctx: rule.Context, coll: str, new_vault_sta
             previous_version_path = previous_version
 
     # Add vault action request to actor group.
-    avu.set_on_coll(ctx, actor_group_path,  constants.UUORGMETADATAPREFIX + 'vault_action_' + coll_id, jsonutil.dump([coll, str(new_vault_status), actor, previous_version_path]))
+    avu.set_on_coll(ctx, actor_group_path,  constants.UUORGMETADATAPREFIX + 'vault_action_' + coll_id, jsonutil.dump([coll, str(new_vault_status), actor, previous_version_path, reserved_doi or ""]))
     # opposite is: jsonutil.parse('["coll","status","actor"]')[0] => coll
 
     # Add vault action status to actor group.

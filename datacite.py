@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     import requests
 
 
-def metadata_post(payload: dict) -> requests.Response:
+def metadata_post(payload: str, timeout: int = 30) -> requests.Response:
     """Register DOI metadata with DataCite."""
     import requests
     url = f"{config.datacite_rest_api_url}/dois"
@@ -25,7 +25,7 @@ def metadata_post(payload: dict) -> requests.Response:
                              auth=auth,
                              data=payload.encode(),
                              headers=headers,
-                             timeout=30,
+                             timeout=timeout,
                              verify=config.datacite_tls_verify)
 
     return response
@@ -48,7 +48,7 @@ def metadata_put(doi: str, payload: str) -> requests.Response:
     return response
 
 
-def metadata_get(doi: str) -> requests.Response:
+def metadata_get(doi: str, timeout: int = 30) -> requests.Response:
     """Check with DataCite if DOI is available."""
     import requests
     url = f"{config.datacite_rest_api_url}/dois/{doi}"
@@ -58,10 +58,36 @@ def metadata_get(doi: str) -> requests.Response:
     response = requests.get(url,
                             auth=auth,
                             headers=headers,
-                            timeout=30,
+                            timeout=timeout,
                             verify=config.datacite_tls_verify)
 
     return response
+
+
+def draft_doi_delete(doi: str, timeout: int = 30) -> requests.Response:
+    """Delete a draft DOI at DataCite. DataCite only allows deletion for a draft DOI."""
+    import requests
+    url = f"{config.datacite_rest_api_url}/dois/{doi}"
+    auth = (config.datacite_username, config.datacite_password)
+
+    response = requests.delete(url,
+                               auth=auth,
+                               timeout=timeout,
+                               verify=config.datacite_tls_verify)
+
+    return response
+
+
+def is_draft(response: requests.Response) -> bool:
+    """Check whether a DataCite GET response indicates a DOI is a draft or not.
+
+    :param response: Response of a GET request
+
+    :returns: True if the DOI is a draft DOI in DataCite
+    """
+    if response.status_code != 200:
+        return False
+    return response.json()["data"]["attributes"]["state"] == "draft"
 
 
 def generate_random_id(length: int) -> str:

@@ -690,6 +690,13 @@ uuUserPolicyCanUserModify(*actor, *userName, *attribute, *allowed, *reason) {
     # User notifications
     } else if (trimr(*attribute, "_") == "org_notification") {
         *allowed = 1;
+    # User DOI reservations
+    } else if (trimr(*attribute, "_") == "org_doi_reservation") {
+        if (*actor == *userName || *actorUserType == "rodsadmin") {
+            *allowed = 1;
+        } else {
+            *reason = "Cannot reserve a DOI for another user.";
+        }
     } else {
         *reason = "Invalid user attribute name.";
     }

@@ -786,9 +786,14 @@ def check_doi_availability(ctx: rule.Context, publication_state: dict, type_flag
             # request failed, worth a retry
             publication_state["status"] = constants.publication_status.RETRY
         elif http_code in [200, 204]:
-            # DOI already in use
-            publication_state[type_flag + "DOIAvailable"] = "no"
-            publication_state["status"] = constants.publication_status.RETRY
+            if type_flag == "version" and "reservedDOI" in publication_state and datacite.is_draft(response):
+                # If the DOI check returns the draft state, meaning it is a reserved DOI.
+                # Hence the versionDOI is still available.
+                publication_state["versionDOIAvailable"] = "yes"
+            else:
+                # DOI already in use
+                publication_state[type_flag + "DOIAvailable"] = "no"
+                publication_state["status"] = constants.publication_status.RETRY
     except ReadTimeout:
         # DataCite timeout.
         log.write(ctx, "check_doi_availability: DataCite timeout received. Operation will be retried later.")
@@ -885,13 +890,27 @@ def process_publication(ctx: rule.Context, vault_package: str) -> str:
 
     # DOI handling
     if "versionDOI" not in publication_state:
-        if verbose:
-            log.write(ctx, "Generating preliminary DOI.")
-        generate_preliminary_doi(publication_config, publication_state)
+        if "reservedDOI" in publication_state:
+            # Reserved by the submitter
+            if verbose:
+                log.write(ctx, "Using reserved DOI.")
+            publication_state["versionDOI"] = publication_state["reservedDOI"]
+            publication_state["randomId"] = publication_state["reservedDOI"].split("-")[-1]
+        else:
+            if verbose:
+                log.write(ctx, "Generating preliminary DOI.")
+            generate_preliminary_doi(publication_config, publication_state)
 
         save_publication_state(ctx, vault_package, publication_state)
 
     elif "versionDOIAvailable" in publication_state:
+        # Guard for double use of the same DOI
+        if publication_state["versionDOIAvailable"] == "no" and "reservedDOI" in publication_state:
+            log.write(ctx, f"Reserved DOI <{publication_state['reservedDOI']}> is already in use at DataCite.")
+            publication_state["status"] = constants.publication_status.UNRECOVERABLE
+            save_publication_state(ctx, vault_package, publication_state)
+            return str(publication_state["status"])
+
         if publication_state["versionDOIAvailable"] == "no":
             if verbose:
                 log.write(ctx, "Version DOI available: no")
@@ -965,6 +984,9 @@ def process_publication(ctx: rule.Context, vault_package: str) -> str:
     # Determine whether an update ('put') or create ('post') message has to be sent to datacite
     datacite_action = 'post'
     if publication_state.get('versionDOIMinted') == 'yes':
+        datacite_action = 'put'
+    elif "reservedDOI" in publication_state:
+        # The reserved DOI exists at DataCite as our draft: a POST would be refused (422), a PUT updates it.
         datacite_action = 'put'
 
     # Send DataCite JSON to metadata end point
