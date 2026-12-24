@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     import requests
 
 
-def metadata_post(payload: str) -> requests.Response:
+def metadata_post(payload: str, timeout: int = 30) -> requests.Response:
     """Register DOI metadata with DataCite."""
     import requests
     url = f"{config.datacite_rest_api_url}/dois"
@@ -25,7 +25,7 @@ def metadata_post(payload: str) -> requests.Response:
                              auth=auth,
                              data=payload.encode(),
                              headers=headers,
-                             timeout=30,
+                             timeout=timeout,
                              verify=config.datacite_tls_verify)
 
     return response
@@ -48,7 +48,7 @@ def metadata_put(doi: str, payload: str) -> requests.Response:
     return response
 
 
-def metadata_get(doi: str) -> requests.Response:
+def metadata_get(doi: str, timeout: int = 30) -> requests.Response:
     """Check with DataCite if DOI is available."""
     import requests
     url = f"{config.datacite_rest_api_url}/dois/{doi}"
@@ -58,13 +58,13 @@ def metadata_get(doi: str) -> requests.Response:
     response = requests.get(url,
                             auth=auth,
                             headers=headers,
-                            timeout=30,
+                            timeout=timeout,
                             verify=config.datacite_tls_verify)
 
     return response
 
 
-def draft_doi_delete(doi: str) -> requests.Response:
+def draft_doi_delete(doi: str, timeout: int = 30) -> requests.Response:
     """Delete a draft DOI at DataCite. DataCite only allows deletion for a draft DOI."""
     import requests
     url = f"{config.datacite_rest_api_url}/dois/{doi}"
@@ -72,7 +72,7 @@ def draft_doi_delete(doi: str) -> requests.Response:
 
     response = requests.delete(url,
                                auth=auth,
-                               timeout=30,
+                               timeout=timeout,
                                verify=config.datacite_tls_verify)
 
     return response

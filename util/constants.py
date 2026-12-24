@@ -79,7 +79,9 @@ IICOPYLASTRUN               = UUORGMETADATAPREFIX + 'last_run'
 DELETE_RESEARCH_COPY        = UUORGMETADATAPREFIX + 'delete_research_copy'
 DATA_PACKAGE_REFERENCE      = UUORGMETADATAPREFIX + 'data_package_reference'
 DOI_RESERVATION_PREFIX      = UUORGMETADATAPREFIX + 'doi_reservation_'
-DOI_RESERVATION_ATTEMPTS    = 5
+DOI_RESERVATION_ATTEMPTS    = 5  # Retry attempts
+DOI_RESERVATION_LIMIT       = 5  # Maximum number of reserved DOIs allowed per user
+DATACITE_PORTAL_TIMEOUT     = 5  # Seconds
 
 SCHEMA_USER_SELECTABLE  = UUORGMETADATAPREFIX + 'schema_user_selectable'
 

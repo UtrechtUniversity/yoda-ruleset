@@ -5,6 +5,7 @@ __copyright__ = 'Copyright (c) 2019-2026, Utrecht University'
 __license__   = 'GPLv3, see LICENSE'
 
 import base64
+import html
 import json
 import os
 import re
@@ -68,6 +69,8 @@ def api_vault_submit(ctx: rule.Context, coll: str, previous_version: Optional[st
 
     :returns: API status
     """
+    from requests.exceptions import RequestException
+
     space, _, _, _ = pathutil.info(coll)
     if space is not pathutil.Space.VAULT:
         return api.Error('invalid_path', 'Invalid vault path.')
@@ -78,9 +81,13 @@ def api_vault_submit(ctx: rule.Context, coll: str, previous_version: Optional[st
             return api.Error('doi_not_reserved', 'This DOI is not reserved on your account.')
 
         # The draft created at reservation must still exist; once published (findable), a DOI can't be used again.
-        response = datacite.metadata_get(reserved_doi)
+        not_reachable = 'DataCite is not reachable right now. The data package has not been submitted, please try again later.'
+        try:
+            response = datacite.metadata_get(reserved_doi, timeout=constants.DATACITE_PORTAL_TIMEOUT)
+        except RequestException:
+            return api.Error('datacite_error', not_reachable)
         if response.status_code not in [200, 404]:
-            return api.Error('datacite_error', 'Could not check the DOI at DataCite, please try again later.')
+            return api.Error('datacite_error', not_reachable)
         if not datacite.is_draft(response):
             return api.Error('doi_not_draft', 'This DOI is not a reserved draft at DataCite.')
 
@@ -626,9 +633,10 @@ def api_vault_system_metadata(ctx: rule.Context, coll: str) -> api.Result:
     # attribute to the query.
     iter = list(genquery.Query(ctx,
                                "distinct META_COLL_ATTR_VALUE, META_COLL_ATTR_NAME",
-                               t("COLL_NAME = '{coll}' AND META_COLL_ATTR_NAME IN ('org_publication_lastModifiedDateTime', 'org_publication_landingPageUrl', '{constants.DATA_PACKAGE_REFERENCE}', 'org_epic_pid', 'org_epic_url')"),
+                               t("COLL_NAME = '{coll}' AND META_COLL_ATTR_NAME IN ('org_publication_lastModifiedDateTime', 'org_publication_landingPageUrl', '{constants.DATA_PACKAGE_REFERENCE}', 'org_epic_pid', 'org_epic_url', 'org_publication_reservedDOI')"),
                                output=genquery.AS_LIST, limit=100, parser=genquery.Parser.GENQUERY2))
 
+    reserved_doi = ""
     landinpage_url = ""
     data_package_reference = ""
     package_epic_pid = ""
@@ -648,6 +656,14 @@ def api_vault_system_metadata(ctx: rule.Context, coll: str) -> api.Result:
             package_epic_pid = row[0]
         elif row[1] == 'org_epic_url':
             package_epic_url = row[0]
+        elif row[1] == 'org_publication_reservedDOI':
+            reserved_doi = row[0]
+
+    # A reserved DOI becomes the version DOI at publication, so only show it while the package waits for that.
+    waiting = [constants.vault_package_state.SUBMITTED_FOR_PUBLICATION,
+               constants.vault_package_state.APPROVED_FOR_PUBLICATION]
+    if reserved_doi and get_coll_vault_status(ctx, coll) in waiting:
+        system_metadata["Reserved DOI"] = f"{html.escape(reserved_doi)} (becomes active at publication)"
 
     if package_epic_pid:
         if package_epic_url:
