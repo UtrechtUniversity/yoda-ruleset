@@ -663,7 +663,7 @@ def api_vault_system_metadata(ctx: rule.Context, coll: str) -> api.Result:
     waiting = [constants.vault_package_state.SUBMITTED_FOR_PUBLICATION,
                constants.vault_package_state.APPROVED_FOR_PUBLICATION]
     if reserved_doi and get_coll_vault_status(ctx, coll) in waiting:
-        system_metadata["Reserved DOI"] = f"{html.escape(reserved_doi)} (becomes active at publication)"
+        system_metadata["Reserved DOI"] = html.escape(reserved_doi)
 
     if package_epic_pid:
         if package_epic_url:
